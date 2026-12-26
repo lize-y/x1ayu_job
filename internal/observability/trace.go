@@ -78,6 +78,38 @@ func TraceWithLogger(logger *slog.Logger, next http.Handler) http.Handler {
 	})
 }
 
+// RequestLogger 记录 HTTP 请求结构化访问日志。
+// 仅记录 method、path、status、duration_ms、trace_id，绝不记录请求头、查询串或请求体。
+func RequestLogger(logger *slog.Logger, next http.Handler) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		traceID := TraceIDFromContext(r.Context())
+		if traceID == "" {
+			traceID = sanitizeTraceID(r.Header.Get(HeaderTraceID))
+		}
+		if traceID == "" {
+			traceID = NewTraceID()
+		}
+
+		ctx := WithTraceID(r.Context(), traceID)
+		w.Header().Set(HeaderTraceID, traceID)
+
+		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		start := time.Now()
+		next.ServeHTTP(recorder, r.WithContext(ctx))
+
+		logger.InfoContext(ctx, "http_request",
+			slog.String("trace_id", traceID),
+			slog.String("method", r.Method),
+			slog.String("path", r.URL.Path),
+			slog.Int("status", recorder.status),
+			slog.Int64("duration_ms", time.Since(start).Milliseconds()),
+		)
+	})
+}
+
 func sanitizeTraceID(raw string) string {
 	if raw == "" || len(raw) > 128 {
 		return ""

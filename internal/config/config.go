@@ -53,6 +53,16 @@ type Config struct {
 	SchedulerConcurrency int
 	// SchedulerCallbackBaseURL 为异步任务回调入口前缀，为空时不支持异步回调。
 	SchedulerCallbackBaseURL string
+	// AppEnv 为运行环境标识，例如 dev、staging、prod。
+	AppEnv string
+	// DefaultLang 为管理台默认语言，支持 zh-CN 与 en-US。
+	DefaultLang string
+	// DingTalkWebhookURL 为钉钉告警机器人 Webhook 地址，为空时降级为不发告警。
+	DingTalkWebhookURL string
+	// DingTalkSecret 为钉钉告警机器人加签密钥。
+	DingTalkSecret string
+	// DingTalkTimeout 为单次钉钉告警请求超时时间。
+	DingTalkTimeout time.Duration
 }
 
 // FromEnv 从环境变量读取配置并返回校验后的结果。
@@ -70,6 +80,9 @@ func FromEnv() (Config, error) {
 		SchedulerPlanBatchSize:  50,
 		SchedulerClaimBatchSize: 20,
 		SchedulerConcurrency:    8,
+		AppEnv:                  envOrDefault("APP_ENV", "dev"),
+		DefaultLang:             envOrDefault("DEFAULT_LANG", "zh-CN"),
+		DingTalkTimeout:         5 * time.Second,
 	}
 
 	if cfg.DatabaseURL == "" {
@@ -159,6 +172,32 @@ func FromEnv() (Config, error) {
 	}
 
 	cfg.SchedulerCallbackBaseURL = strings.TrimSpace(os.Getenv("SCHEDULER_CALLBACK_BASE_URL"))
+
+	cfg.AppEnv = strings.ToLower(strings.TrimSpace(cfg.AppEnv))
+	if cfg.AppEnv == "" {
+		cfg.AppEnv = "dev"
+	}
+
+	cfg.DefaultLang = strings.TrimSpace(cfg.DefaultLang)
+	switch strings.ToLower(cfg.DefaultLang) {
+	case "zh-cn":
+		cfg.DefaultLang = "zh-CN"
+	case "en-us":
+		cfg.DefaultLang = "en-US"
+	default:
+		return Config{}, fmt.Errorf("config: 不支持的 DEFAULT_LANG %q", cfg.DefaultLang)
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("DINGTALK_TIMEOUT")); raw != "" {
+		timeout, err := parsePositiveDuration("DINGTALK_TIMEOUT", raw)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.DingTalkTimeout = timeout
+	}
+
+	cfg.DingTalkWebhookURL = strings.TrimSpace(os.Getenv("DINGTALK_WEBHOOK_URL"))
+	cfg.DingTalkSecret = strings.TrimSpace(os.Getenv("DINGTALK_SECRET"))
 
 	return cfg, nil
 }

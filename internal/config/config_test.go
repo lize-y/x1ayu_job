@@ -22,6 +22,11 @@ func TestFromEnv(t *testing.T) {
 	t.Setenv("SCHEDULER_CLAIM_BATCH_SIZE", "")
 	t.Setenv("SCHEDULER_CONCURRENCY", "")
 	t.Setenv("SCHEDULER_CALLBACK_BASE_URL", "")
+	t.Setenv("APP_ENV", "")
+	t.Setenv("DEFAULT_LANG", "")
+	t.Setenv("DINGTALK_WEBHOOK_URL", "")
+	t.Setenv("DINGTALK_SECRET", "")
+	t.Setenv("DINGTALK_TIMEOUT", "")
 
 	cfg, err := FromEnv()
 	if err != nil {
@@ -52,6 +57,13 @@ func TestFromEnv(t *testing.T) {
 	if cfg.SchedulerCallbackBaseURL != "" {
 		t.Fatalf("SchedulerCallbackBaseURL = %q，期望为空", cfg.SchedulerCallbackBaseURL)
 	}
+	if cfg.AppEnv != "dev" || cfg.DefaultLang != "zh-CN" {
+		t.Fatalf("默认运行环境或语言异常: env=%q lang=%q", cfg.AppEnv, cfg.DefaultLang)
+	}
+	if cfg.DingTalkWebhookURL != "" || cfg.DingTalkSecret != "" || cfg.DingTalkTimeout != 5*time.Second {
+		t.Fatalf("默认钉钉告警配置异常: url=%q secret=%q timeout=%v",
+			cfg.DingTalkWebhookURL, cfg.DingTalkSecret, cfg.DingTalkTimeout)
+	}
 }
 
 func TestFromEnvCustomValues(t *testing.T) {
@@ -70,6 +82,11 @@ func TestFromEnvCustomValues(t *testing.T) {
 	t.Setenv("SCHEDULER_CLAIM_BATCH_SIZE", "30")
 	t.Setenv("SCHEDULER_CONCURRENCY", "12")
 	t.Setenv("SCHEDULER_CALLBACK_BASE_URL", "http://127.0.0.1:8080/api/v1/callbacks/runs")
+	t.Setenv("APP_ENV", "PROD")
+	t.Setenv("DEFAULT_LANG", "en-us")
+	t.Setenv("DINGTALK_WEBHOOK_URL", "https://oapi.dingtalk.com/robot/send?access_token=test-token")
+	t.Setenv("DINGTALK_SECRET", "SEC_test_secret")
+	t.Setenv("DINGTALK_TIMEOUT", "3s")
 
 	cfg, err := FromEnv()
 	if err != nil {
@@ -100,6 +117,14 @@ func TestFromEnvCustomValues(t *testing.T) {
 	if cfg.SchedulerCallbackBaseURL != "http://127.0.0.1:8080/api/v1/callbacks/runs" {
 		t.Fatalf("SchedulerCallbackBaseURL = %q", cfg.SchedulerCallbackBaseURL)
 	}
+	if cfg.AppEnv != "prod" || cfg.DefaultLang != "en-US" {
+		t.Fatalf("运行环境或默认语言解析异常: env=%q lang=%q", cfg.AppEnv, cfg.DefaultLang)
+	}
+	if cfg.DingTalkWebhookURL != "https://oapi.dingtalk.com/robot/send?access_token=test-token" ||
+		cfg.DingTalkSecret != "SEC_test_secret" || cfg.DingTalkTimeout != 3*time.Second {
+		t.Fatalf("钉钉告警配置解析异常: url=%q secret=%q timeout=%v",
+			cfg.DingTalkWebhookURL, cfg.DingTalkSecret, cfg.DingTalkTimeout)
+	}
 }
 
 func TestFromEnvErrors(t *testing.T) {
@@ -122,6 +147,9 @@ func TestFromEnvErrors(t *testing.T) {
 		{name: "SCHEDULER_PLAN_BATCH_SIZE 非法", key: "SCHEDULER_PLAN_BATCH_SIZE", value: "many", setDB: true},
 		{name: "SCHEDULER_CLAIM_BATCH_SIZE 非正数", key: "SCHEDULER_CLAIM_BATCH_SIZE", value: "0", setDB: true},
 		{name: "SCHEDULER_CONCURRENCY 非正数", key: "SCHEDULER_CONCURRENCY", value: "-1", setDB: true},
+		{name: "DEFAULT_LANG 非法", key: "DEFAULT_LANG", value: "fr-FR", setDB: true},
+		{name: "DINGTALK_TIMEOUT 非法", key: "DINGTALK_TIMEOUT", value: "abc", setDB: true},
+		{name: "DINGTALK_TIMEOUT 非正数", key: "DINGTALK_TIMEOUT", value: "0s", setDB: true},
 	}
 
 	for _, tc := range tests {
