@@ -1,0 +1,66 @@
+{{define "content"}}
+<h1>角色管理</h1>
+{{if index .Permissions "role:write"}}
+<section class="card">
+  <h2>创建角色</h2>
+  <form hx-post="/roles" hx-target="#roles-table" hx-swap="outerHTML">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <label>角色编码
+      <input type="text" name="code" required>
+    </label>
+    <label>角色名称
+      <input type="text" name="name" required>
+    </label>
+    <label>描述
+      <input type="text" name="description">
+    </label>
+    <div><button class="btn" type="submit">创建角色</button></div>
+  </form>
+</section>
+{{end}}
+<section class="card">
+  <h2>角色列表</h2>
+  {{template "roles_table" .}}
+</section>
+{{end}}
+
+{{define "roles_table"}}
+<div id="roles-table">
+  {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
+  {{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
+  <table>
+    <thead>
+      <tr><th>ID</th><th>编码</th><th>名称</th><th>描述</th><th>权限绑定</th></tr>
+    </thead>
+    <tbody>
+      {{range .Roles}}
+      <tr>
+        <td>{{.ID}}</td>
+        <td><code>{{.Code}}</code></td>
+        <td>{{.Name}}</td>
+        <td>{{.Description}}</td>
+        <td>
+          {{if index $.Permissions "role:write"}}
+          {{$role := .}}
+          <form class="inline-form" hx-post="/roles/{{.ID}}/menus" hx-target="#roles-table" hx-swap="outerHTML">
+            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+            {{range $.Menus}}
+            <label class="inline">
+              <input type="checkbox" name="menu_ids" value="{{.ID}}" {{if hasID $role.MenuIDs .ID}}checked{{end}}>
+              {{.Name}}（{{.PermCode}}）
+            </label>
+            {{end}}
+            <button class="btn btn-small" type="submit">保存权限</button>
+          </form>
+          {{else}}
+          <span class="muted">已绑定 {{len .MenuIDs}} 项权限</span>
+          {{end}}
+        </td>
+      </tr>
+      {{else}}
+      <tr><td colspan="5" class="muted">暂无角色</td></tr>
+      {{end}}
+    </tbody>
+  </table>
+</div>
+{{end}}

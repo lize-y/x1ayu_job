@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 1. 拦截误提交的敏感文件
+# 1. 拦截误提交的敏感文件（放行 .env.example 模板）
 staged_files="$(git diff --cached --name-only --diff-filter=ACMR)"
 if [[ -z "${staged_files}" ]]; then
   exit 0
 fi
 
-if echo "${staged_files}" | grep -E '(^|/)\.env($|\.)|\.(pem|key)$' >/dev/null 2>&1; then
+if echo "${staged_files}" | grep -vE '(^|/)\.env\.example$' | grep -E '(^|/)\.env($|\.)|\.(pem|key)$' >/dev/null 2>&1; then
   echo "[pre-commit] 错误：禁止提交潜在敏感文件（.env / .pem / .key）。" >&2
   exit 1
 fi

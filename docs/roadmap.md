@@ -40,9 +40,10 @@
 **目标**：完成“注册接入点 → 创建任务 → 定时/手动触发 → HTTP 下发 → 落库留痕”的端到端最小闭环，并确保多实例并发不双发。
 
 ### 里程碑与任务清单
-1. **本地基础设施与数据库 Schema**
-   - [ ] 初始化 `go.mod` 与 `deployments/docker-compose.yml`（仅需 PostgreSQL 16）。
-   - [ ] 使用 **goose** 编写 `migrations/00001_init_core_tables.sql`（5 张核心业务表：`project_endpoints`、`job_definitions`、`job_runs`、`job_attempts`、`audit_logs` + RBAC 基础表；River 队列表由 `rivermigrate` 自动管理）。
+1. **本地配置与数据库 Schema**
+   - [x] 初始化 `go.mod` 与 `.env.example`（通过 `.env` 直连外部 PostgreSQL 16，不内置数据库编排）。
+   - [x] 使用 **goose** 编写 `migrations/00001_init_rbac.sql`（用户、角色、菜单/按钮权限、会话、审计表及默认种子数据）。
+   - [ ] 使用 **goose** 编写调度核心表迁移（`project_endpoints`、`job_definitions`、`job_runs`、`job_attempts`；River 队列表由 `rivermigrate` 自动管理）。
 2. **契约库与 Mock 网关**
    - [ ] 实现 `internal/contract`（Header 常量、请求/响应 DTO、状态码分类函数）。
    - [ ] 实现 `internal/auth`（HMAC-SHA256 签名/验签、时间戳窗口校验）。
@@ -56,7 +57,7 @@
    - [ ] 实现 `cmd/admin-api` + `web/templates/`：接入点 CRUD、任务定义 CRUD、手动触发、任务执行记录实时查看（htmx 局部刷新 + RBAC 中间件）。
 
 ### 验收标准（DoD）
-- 启动 `docker-compose` + `mock-gateway` + `admin-api` + `scheduler`，通过 API 完成接入点注册、任务创建与定时/手动触发。
+- 配置 `.env` 连接 PostgreSQL 16，启动 `mock-gateway` + `admin-api` + `scheduler`，通过 API/htmx 完成接入点注册、任务创建与定时/手动触发。
 - `job_runs` 与 `job_attempts` 完整记录下发状态、耗时与响应摘要。
 - 启动 2 个 `scheduler` 并发扫描同一批到期任务，无重复下发（集成测试与实测均验证通过）。
 

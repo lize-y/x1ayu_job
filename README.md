@@ -44,8 +44,8 @@ x1ayu_job/
 ├── web/
 │   ├── templates/          # htmx + Go html/template 页面与局部片段
 │   └── static/             # 静态资源（CSS / htmx.min.js）
-├── migrations/             # goose 业务表迁移脚本（00001_init.sql，River 内部表由 rivermigrate 管理）
-├── deployments/            # docker-compose.yml（仅需 PostgreSQL 16）
+├── migrations/             # goose 业务表迁移脚本（00001_init_rbac.sql，River 内部表由 rivermigrate 管理）
+├── .env.example            # 本地环境变量配置模板（复制为 .env 连接外部 PostgreSQL 16）
 ├── scripts/
 │   └── mock-gateway/       # Mock 业务网关（模拟 200/202/500/超时/重放）
 └── docs/

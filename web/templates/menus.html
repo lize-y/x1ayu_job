@@ -1,0 +1,68 @@
+{{define "content"}}
+<h1>菜单权限</h1>
+{{if index .Permissions "menu:write"}}
+<section class="card">
+  <h2>创建菜单或按钮权限</h2>
+  <form hx-post="/menus" hx-target="#menus-tree" hx-swap="outerHTML">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <label>父节点
+      <select name="parent_id">
+        <option value="">无（根节点）</option>
+        {{range .ParentOptions}}
+        <option value="{{.ID}}">{{.Name}}（{{.PermCode}}）</option>
+        {{end}}
+      </select>
+    </label>
+    <label>名称
+      <input type="text" name="name" required>
+    </label>
+    <label>类型
+      <select name="type">
+        <option value="MENU">MENU（菜单）</option>
+        <option value="BUTTON">BUTTON（按钮）</option>
+      </select>
+    </label>
+    <label>权限码
+      <input type="text" name="perm_code" placeholder="例如 user:read" required>
+    </label>
+    <label>路径（MENU 类型必填）
+      <input type="text" name="path" placeholder="例如 /users">
+    </label>
+    <label>排序号
+      <input type="number" name="sort_order" value="0">
+    </label>
+    <div><button class="btn" type="submit">创建</button></div>
+  </form>
+</section>
+{{end}}
+<section class="card">
+  <h2>权限树</h2>
+  {{template "menus_tree" .}}
+</section>
+{{end}}
+
+{{define "menus_tree"}}
+<div id="menus-tree">
+  {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
+  {{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
+  {{template "menu_tree" .Menus}}
+</div>
+{{end}}
+
+{{define "menu_tree"}}
+<ul class="tree">
+  {{range .}}
+  <li>
+    <div class="tree-node">
+      <span class="badge {{if eq .Type "BUTTON"}}badge-button{{end}}">{{.Type}}</span>
+      <strong>{{.Name}}</strong>
+      <code>{{.PermCode}}</code>
+      {{if .Path}}<span class="muted">{{.Path}}</span>{{end}}
+    </div>
+    {{if .Children}}<div class="tree-children">{{template "menu_tree" .Children}}</div>{{end}}
+  </li>
+  {{else}}
+  <li class="muted">暂无菜单权限</li>
+  {{end}}
+</ul>
+{{end}}

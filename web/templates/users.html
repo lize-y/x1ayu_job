@@ -1,0 +1,74 @@
+{{define "content"}}
+<h1>用户管理</h1>
+{{if index .Permissions "user:write"}}
+<section class="card">
+  <h2>创建用户</h2>
+  <form hx-post="/users" hx-target="#users-table" hx-swap="outerHTML">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <label>用户名
+      <input type="text" name="username" required>
+    </label>
+    <label>显示名称
+      <input type="text" name="display_name">
+    </label>
+    <label>初始密码（至少 8 位）
+      <input type="password" name="password" minlength="8" required>
+    </label>
+    <div class="checkbox-list">
+      {{range .Roles}}
+      <label class="inline"><input type="checkbox" name="role_ids" value="{{.ID}}">{{.Name}}（{{.Code}}）</label>
+      {{end}}
+    </div>
+    <div><button class="btn" type="submit">创建用户</button></div>
+  </form>
+</section>
+{{end}}
+<section class="card">
+  <h2>用户列表</h2>
+  {{template "users_table" .}}
+</section>
+{{end}}
+
+{{define "users_table"}}
+<div id="users-table">
+  {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
+  {{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
+  <table>
+    <thead>
+      <tr><th>ID</th><th>用户名</th><th>显示名称</th><th>状态</th><th>角色</th><th>分配角色</th></tr>
+    </thead>
+    <tbody>
+      {{range .Users}}
+      <tr>
+        <td>{{.ID}}</td>
+        <td><code>{{.Username}}</code></td>
+        <td>{{.DisplayName}}</td>
+        <td>{{.Status}}</td>
+        <td>
+          {{range .Roles}}<span class="badge">{{.Name}}</span> {{else}}<span class="muted">未分配</span>{{end}}
+        </td>
+        <td>
+          {{if index $.Permissions "user:write"}}
+          {{$user := .}}
+          <form class="inline-form" hx-post="/users/{{.ID}}/roles" hx-target="#users-table" hx-swap="outerHTML">
+            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+            {{range $.Roles}}
+            <label class="inline">
+              <input type="checkbox" name="role_ids" value="{{.ID}}" {{if hasRoleID $user.Roles .ID}}checked{{end}}>
+              {{.Name}}
+            </label>
+            {{end}}
+            <button class="btn btn-small" type="submit">保存</button>
+          </form>
+          {{else}}
+          <span class="muted">无操作权限</span>
+          {{end}}
+        </td>
+      </tr>
+      {{else}}
+      <tr><td colspan="6" class="muted">暂无用户</td></tr>
+      {{end}}
+    </tbody>
+  </table>
+</div>
+{{end}}
