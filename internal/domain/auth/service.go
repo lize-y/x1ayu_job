@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lize-y/x1ayu_job/internal/audit"
-	"github.com/lize-y/x1ayu_job/internal/observability"
+	"github.com/lize-y/x1ayu_job/internal/domain/audit"
+	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
 // UserStore 为用户管理服务依赖的最小持久层接口。

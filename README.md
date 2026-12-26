@@ -37,12 +37,21 @@ x1ayu_job/
 │   ├── contract/           # 对外复用网关契约：Header 常量、DTO、状态码分类、HMAC-SHA256 签密（仅标准库）
 │   └── jobsdk/             # 对外复用 Go 执行方 SDK：入站验签中间件、200/202 响应与异步回调客户端（仅标准库）
 ├── internal/
-│   ├── auth/               # 管理台登录会话、RBAC 权限管控与 CSRF 中间件
-│   ├── admin/              # 管理台 HTTP/htmx 路由处理器与模板渲染
-│   ├── scheduler/          # 状态机流转、PostgreSQL 抢占、Cron 触发、租约扫描、指数退避
-│   ├── queue/              # River 客户端封装、事务入队（InsertTx）与 Worker 定义
-│   ├── audit/              # 高危操作审计日志
-│   └── observability/      # 结构化日志、TraceID、Prometheus 指标
+│   ├── transport/          # 传输接入层：调用 domain 与 platform，不反向被依赖
+│   │   └── httpadmin/      # 管理台 HTTP/htmx 路由处理器与模板渲染（package httpadmin）
+│   ├── domain/             # 核心领域层：只依赖 platform 与 pkg
+│   │   ├── perm/           # 统一 RBAC 菜单/按钮权限码常量（与迁移脚本一致）
+│   │   ├── auth/           # 管理台登录会话、RBAC 权限管控与 CSRF 中间件
+│   │   ├── scheduler/      # 状态机流转、PostgreSQL 抢占、Cron 触发、租约扫描、指数退避
+│   │   ├── audit/          # 高危操作审计日志
+│   │   └── queue/          # （规划）River 客户端封装、事务入队（InsertTx）与 Worker 定义
+│   └── platform/           # 基础设施层：严禁反依赖 domain 或 transport
+│       ├── config/         # 环境变量与 .env 加载
+│       ├── db/             # pgx 连接池与 goose 迁移执行
+│       ├── apperr/         # 统一应用错误模型
+│       ├── i18n/           # 多语言文案
+│       ├── notify/         # 通知发送
+│       └── observability/  # 结构化日志、TraceID、Prometheus 指标
 ├── web/
 │   ├── templates/          # htmx + Go html/template 页面与局部片段
 │   └── static/             # 静态资源（CSS / htmx.min.js）

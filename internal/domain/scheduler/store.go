@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/lize-y/x1ayu_job/internal/observability"
+	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
 // Store 是基于 pgxpool 的调度核心 PostgreSQL 持久化实现，所有 SQL 均显式手写并参数化。

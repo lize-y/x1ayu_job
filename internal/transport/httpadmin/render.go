@@ -1,4 +1,4 @@
-package admin
+package httpadmin
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/lize-y/x1ayu_job/internal/auth"
+	"github.com/lize-y/x1ayu_job/internal/domain/auth"
 	"github.com/lize-y/x1ayu_job/web"
 )
 

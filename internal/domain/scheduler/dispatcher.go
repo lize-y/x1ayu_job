@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lize-y/x1ayu_job/internal/observability"
+	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 	"github.com/lize-y/x1ayu_job/pkg/contract"
 )
 

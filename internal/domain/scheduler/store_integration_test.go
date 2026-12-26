@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/lize-y/x1ayu_job/internal/db"
+	"github.com/lize-y/x1ayu_job/internal/platform/db"
 	"github.com/lize-y/x1ayu_job/migrations"
 )
 

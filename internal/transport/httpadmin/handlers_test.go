@@ -1,4 +1,4 @@
-package admin
+package httpadmin
 
 import (
 	"context"
@@ -12,9 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lize-y/x1ayu_job/internal/audit"
-	"github.com/lize-y/x1ayu_job/internal/auth"
-	"github.com/lize-y/x1ayu_job/internal/observability"
+	"github.com/lize-y/x1ayu_job/internal/domain/audit"
+	"github.com/lize-y/x1ayu_job/internal/domain/auth"
+	"github.com/lize-y/x1ayu_job/internal/domain/perm"
+	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
 type fakeAuthAPI struct {
@@ -278,7 +279,7 @@ func TestAdminRBACRoutes(t *testing.T) {
 			path:            "/api/v1/users",
 			wantStatus:      http.StatusForbidden,
 			wantContentType: "application/json",
-			wantBody:        []string{"FORBIDDEN", "user:read"},
+			wantBody:        []string{"FORBIDDEN", perm.UserRead},
 		},
 		{
 			name:            "无权限 htmx 请求返回 HTML 片段",
@@ -296,8 +297,8 @@ func TestAdminRBACRoutes(t *testing.T) {
 			authSvc: &fakeAuthAPI{
 				session: testSession(),
 				allowed: true,
-				perms:   map[string]bool{"user:read": true},
-				nav:     []auth.Menu{{ID: 1, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: "user:read", Path: "/users"}},
+				perms:   map[string]bool{perm.UserRead: true},
+				nav:     []auth.Menu{{ID: 1, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: perm.UserRead, Path: "/users"}},
 			},
 			method:          http.MethodGet,
 			path:            "/users",
@@ -311,8 +312,8 @@ func TestAdminRBACRoutes(t *testing.T) {
 			authSvc: &fakeAuthAPI{
 				session: testSession(),
 				allowed: true,
-				perms:   map[string]bool{"user:read": true},
-				nav:     []auth.Menu{{ID: 1, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: "user:read", Path: "/users"}},
+				perms:   map[string]bool{perm.UserRead: true},
+				nav:     []auth.Menu{{ID: 1, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: perm.UserRead, Path: "/users"}},
 			},
 			method:          http.MethodGet,
 			path:            "/users",
@@ -336,13 +337,13 @@ func TestAdminRBACRoutes(t *testing.T) {
 			name: "已登录概览页面",
 			authSvc: &fakeAuthAPI{
 				session: testSession(),
-				perms:   map[string]bool{"user:read": true, "role:read": true},
+				perms:   map[string]bool{perm.UserRead: true, perm.RoleRead: true},
 			},
 			method:          http.MethodGet,
 			path:            "/",
 			wantStatus:      http.StatusOK,
 			wantContentType: "text/html",
-			wantBody:        []string{"<!doctype html>", "概览", "user:read", "role:read"},
+			wantBody:        []string{"<!doctype html>", "概览", perm.UserRead, perm.RoleRead},
 		},
 	}
 
@@ -391,7 +392,7 @@ func TestAdminWriteRoutesCSRFAndPermissions(t *testing.T) {
 		authSvc := &fakeAuthAPI{
 			session: testSession(),
 			allowed: allowed,
-			perms:   map[string]bool{"user:read": true, "user:write": true},
+			perms:   map[string]bool{perm.UserRead: true, perm.UserWrite: true},
 		}
 		userSvc := &fakeUserAPI{
 			users: []auth.User{{ID: 42, Username: "newuser", DisplayName: "新用户", Status: auth.StatusActive}},
@@ -591,8 +592,8 @@ func TestAdminCreateUserWritesAuditLog(t *testing.T) {
 	authSvc := &fakeAuthAPI{
 		session: testSession(),
 		allowed: true,
-		perms:   map[string]bool{"user:read": true, "user:write": true},
-		nav:     []auth.Menu{{ID: 1, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: "user:read", Path: "/users"}},
+		perms:   map[string]bool{perm.UserRead: true, perm.UserWrite: true},
+		nav:     []auth.Menu{{ID: 1, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: perm.UserRead, Path: "/users"}},
 	}
 	renderer, err := NewRenderer()
 	if err != nil {
@@ -649,13 +650,13 @@ func TestAdminMenuCreateHXFragment(t *testing.T) {
 	authSvc := &fakeAuthAPI{
 		session: testSession(),
 		allowed: true,
-		perms:   map[string]bool{"menu:read": true, "menu:write": true},
-		nav:     []auth.Menu{{ID: 1, Name: "菜单权限", Type: auth.MenuTypeMenu, PermCode: "menu:read", Path: "/menus"}},
+		perms:   map[string]bool{perm.MenuRead: true, perm.MenuWrite: true},
+		nav:     []auth.Menu{{ID: 1, Name: "菜单权限", Type: auth.MenuTypeMenu, PermCode: perm.MenuRead, Path: "/menus"}},
 	}
-	created := auth.Menu{ID: 9, Name: "审计按钮", Type: auth.MenuTypeButton, PermCode: "audit:read", SortOrder: 40}
+	created := auth.Menu{ID: 9, Name: "审计按钮", Type: auth.MenuTypeButton, PermCode: perm.AuditRead, SortOrder: 40}
 	menuSvc := &fakeMenuAPI{
-		menus:     []auth.Menu{{ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: "system:manage", Path: "/", SortOrder: 0}},
-		trees:     []auth.Menu{{ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: "system:manage", Path: "/", Children: []auth.Menu{created}}},
+		menus:     []auth.Menu{{ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: perm.SystemManage, Path: "/", SortOrder: 0}},
+		trees:     []auth.Menu{{ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: perm.SystemManage, Path: "/", Children: []auth.Menu{created}}},
 		createRes: created,
 	}
 	renderer, err := NewRenderer()
@@ -668,7 +669,7 @@ func TestAdminMenuCreateHXFragment(t *testing.T) {
 		"_csrf":      {"csrf-ok"},
 		"name":       {"审计按钮"},
 		"type":       {auth.MenuTypeButton},
-		"perm_code":  {"audit:read"},
+		"perm_code":  {perm.AuditRead},
 		"sort_order": {"40"},
 	}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/menus", strings.NewReader(form.Encode()))
@@ -684,12 +685,12 @@ func TestAdminMenuCreateHXFragment(t *testing.T) {
 	if strings.Contains(body, "<!doctype html>") {
 		t.Fatal("HX 菜单创建应返回局部片段")
 	}
-	for _, want := range []string{`id="menus-tree"`, "审计按钮", "audit:read"} {
+	for _, want := range []string{`id="menus-tree"`, "审计按钮", perm.AuditRead} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("菜单片段缺少 %q，实际=%s", want, body)
 		}
 	}
-	if menuSvc.createCalls != 1 || menuSvc.createInput.Name != "审计按钮" || menuSvc.createInput.PermCode != "audit:read" || menuSvc.createInput.Type != auth.MenuTypeButton {
+	if menuSvc.createCalls != 1 || menuSvc.createInput.Name != "审计按钮" || menuSvc.createInput.PermCode != perm.AuditRead || menuSvc.createInput.Type != auth.MenuTypeButton {
 		t.Fatalf("创建菜单入参异常: calls=%d input=%+v", menuSvc.createCalls, menuSvc.createInput)
 	}
 	if menuSvc.createInput.SortOrder != 40 || menuSvc.createInput.ParentID != nil {

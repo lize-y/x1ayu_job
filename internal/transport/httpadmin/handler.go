@@ -1,5 +1,5 @@
-// Package admin 提供管理台 HTTP/htmx 路由处理器与模板渲染。
-package admin
+// Package httpadmin 提供管理台 HTTP/htmx 路由处理器与模板渲染。
+package httpadmin
 
 import (
 	"context"
@@ -12,10 +12,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lize-y/x1ayu_job/internal/audit"
-	"github.com/lize-y/x1ayu_job/internal/auth"
-	"github.com/lize-y/x1ayu_job/internal/observability"
-	"github.com/lize-y/x1ayu_job/internal/scheduler"
+	"github.com/lize-y/x1ayu_job/internal/domain/audit"
+	"github.com/lize-y/x1ayu_job/internal/domain/auth"
+	"github.com/lize-y/x1ayu_job/internal/domain/perm"
+	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
+	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
 // AuthAPI 为管理台处理器依赖的最小认证与权限服务接口。
@@ -133,46 +134,46 @@ func (h *Handler) Routes() http.Handler {
 		return auth.RequirePermission(h.auth, h.auth, permCode)(auth.CSRF(next))
 	}
 
-	mux.Handle("GET /users", readGuard("user:read", h.handleListUsers))
-	mux.Handle("POST /users", writeGuard("user:write", h.handleCreateUser))
-	mux.Handle("POST /users/{id}/roles", writeGuard("user:write", h.handleAssignUserRoles))
+	mux.Handle("GET /users", readGuard(perm.UserRead, h.handleListUsers))
+	mux.Handle("POST /users", writeGuard(perm.UserWrite, h.handleCreateUser))
+	mux.Handle("POST /users/{id}/roles", writeGuard(perm.UserWrite, h.handleAssignUserRoles))
 
-	mux.Handle("GET /roles", readGuard("role:read", h.handleListRoles))
-	mux.Handle("POST /roles", writeGuard("role:write", h.handleCreateRole))
-	mux.Handle("POST /roles/{id}/menus", writeGuard("role:write", h.handleAssignRoleMenus))
+	mux.Handle("GET /roles", readGuard(perm.RoleRead, h.handleListRoles))
+	mux.Handle("POST /roles", writeGuard(perm.RoleWrite, h.handleCreateRole))
+	mux.Handle("POST /roles/{id}/menus", writeGuard(perm.RoleWrite, h.handleAssignRoleMenus))
 
-	mux.Handle("GET /menus", readGuard("menu:read", h.handleListMenus))
-	mux.Handle("POST /menus", writeGuard("menu:write", h.handleCreateMenu))
+	mux.Handle("GET /menus", readGuard(perm.MenuRead, h.handleListMenus))
+	mux.Handle("POST /menus", writeGuard(perm.MenuWrite, h.handleCreateMenu))
 
-	mux.Handle("GET /api/v1/users", readGuard("user:read", h.handleListUsers))
-	mux.Handle("POST /api/v1/users", writeGuard("user:write", h.handleCreateUser))
-	mux.Handle("POST /api/v1/users/{id}/roles", writeGuard("user:write", h.handleAssignUserRoles))
-	mux.Handle("GET /api/v1/roles", readGuard("role:read", h.handleListRoles))
-	mux.Handle("POST /api/v1/roles", writeGuard("role:write", h.handleCreateRole))
-	mux.Handle("POST /api/v1/roles/{id}/menus", writeGuard("role:write", h.handleAssignRoleMenus))
-	mux.Handle("GET /api/v1/menus", readGuard("menu:read", h.handleListMenus))
-	mux.Handle("POST /api/v1/menus", writeGuard("menu:write", h.handleCreateMenu))
+	mux.Handle("GET /api/v1/users", readGuard(perm.UserRead, h.handleListUsers))
+	mux.Handle("POST /api/v1/users", writeGuard(perm.UserWrite, h.handleCreateUser))
+	mux.Handle("POST /api/v1/users/{id}/roles", writeGuard(perm.UserWrite, h.handleAssignUserRoles))
+	mux.Handle("GET /api/v1/roles", readGuard(perm.RoleRead, h.handleListRoles))
+	mux.Handle("POST /api/v1/roles", writeGuard(perm.RoleWrite, h.handleCreateRole))
+	mux.Handle("POST /api/v1/roles/{id}/menus", writeGuard(perm.RoleWrite, h.handleAssignRoleMenus))
+	mux.Handle("GET /api/v1/menus", readGuard(perm.MenuRead, h.handleListMenus))
+	mux.Handle("POST /api/v1/menus", writeGuard(perm.MenuWrite, h.handleCreateMenu))
 
-	mux.Handle("GET /endpoints", readGuard("endpoint:read", h.handleListEndpoints))
-	mux.Handle("POST /endpoints", writeGuard("endpoint:write", h.handleCreateEndpoint))
-	mux.Handle("POST /endpoints/{project_id}/toggle", writeGuard("endpoint:write", h.handleToggleEndpoint))
-	mux.Handle("GET /api/v1/endpoints", readGuard("endpoint:read", h.handleListEndpoints))
-	mux.Handle("POST /api/v1/endpoints", writeGuard("endpoint:write", h.handleCreateEndpoint))
-	mux.Handle("POST /api/v1/endpoints/{project_id}/toggle", writeGuard("endpoint:write", h.handleToggleEndpoint))
+	mux.Handle("GET /endpoints", readGuard(perm.EndpointRead, h.handleListEndpoints))
+	mux.Handle("POST /endpoints", writeGuard(perm.EndpointWrite, h.handleCreateEndpoint))
+	mux.Handle("POST /endpoints/{project_id}/toggle", writeGuard(perm.EndpointWrite, h.handleToggleEndpoint))
+	mux.Handle("GET /api/v1/endpoints", readGuard(perm.EndpointRead, h.handleListEndpoints))
+	mux.Handle("POST /api/v1/endpoints", writeGuard(perm.EndpointWrite, h.handleCreateEndpoint))
+	mux.Handle("POST /api/v1/endpoints/{project_id}/toggle", writeGuard(perm.EndpointWrite, h.handleToggleEndpoint))
 
-	mux.Handle("GET /jobs", readGuard("job:read", h.handleListJobs))
-	mux.Handle("POST /jobs", writeGuard("job:write", h.handleCreateJob))
-	mux.Handle("POST /jobs/{project_id}/{job_key}/toggle", writeGuard("job:write", h.handleToggleJob))
-	mux.Handle("POST /jobs/{project_id}/{job_key}/trigger", writeGuard("job:trigger", h.handleTriggerJob))
-	mux.Handle("GET /api/v1/jobs", readGuard("job:read", h.handleListJobs))
-	mux.Handle("POST /api/v1/jobs", writeGuard("job:write", h.handleCreateJob))
-	mux.Handle("POST /api/v1/jobs/{project_id}/{job_key}/toggle", writeGuard("job:write", h.handleToggleJob))
-	mux.Handle("POST /api/v1/jobs/{project_id}/{job_key}/trigger", writeGuard("job:trigger", h.handleTriggerJob))
+	mux.Handle("GET /jobs", readGuard(perm.JobRead, h.handleListJobs))
+	mux.Handle("POST /jobs", writeGuard(perm.JobWrite, h.handleCreateJob))
+	mux.Handle("POST /jobs/{project_id}/{job_key}/toggle", writeGuard(perm.JobWrite, h.handleToggleJob))
+	mux.Handle("POST /jobs/{project_id}/{job_key}/trigger", writeGuard(perm.JobTrigger, h.handleTriggerJob))
+	mux.Handle("GET /api/v1/jobs", readGuard(perm.JobRead, h.handleListJobs))
+	mux.Handle("POST /api/v1/jobs", writeGuard(perm.JobWrite, h.handleCreateJob))
+	mux.Handle("POST /api/v1/jobs/{project_id}/{job_key}/toggle", writeGuard(perm.JobWrite, h.handleToggleJob))
+	mux.Handle("POST /api/v1/jobs/{project_id}/{job_key}/trigger", writeGuard(perm.JobTrigger, h.handleTriggerJob))
 
-	mux.Handle("GET /runs", readGuard("run:read", h.handleListRuns))
-	mux.Handle("GET /runs/{run_id}", readGuard("run:read", h.handleRunDetail))
-	mux.Handle("GET /api/v1/runs", readGuard("run:read", h.handleListRuns))
-	mux.Handle("GET /api/v1/runs/{run_id}", readGuard("run:read", h.handleRunDetail))
+	mux.Handle("GET /runs", readGuard(perm.RunRead, h.handleListRuns))
+	mux.Handle("GET /runs/{run_id}", readGuard(perm.RunRead, h.handleRunDetail))
+	mux.Handle("GET /api/v1/runs", readGuard(perm.RunRead, h.handleListRuns))
+	mux.Handle("GET /api/v1/runs/{run_id}", readGuard(perm.RunRead, h.handleRunDetail))
 
 	return mux
 }

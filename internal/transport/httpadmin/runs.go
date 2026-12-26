@@ -1,4 +1,4 @@
-package admin
+package httpadmin
 
 import (
 	"errors"
@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lize-y/x1ayu_job/internal/scheduler"
+	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 )
 
 // JobRunView 为执行记录的页面与 API 视图，不包含回调令牌哈希与业务 Payload。

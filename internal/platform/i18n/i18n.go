@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lize-y/x1ayu_job/internal/apperr"
+	"github.com/lize-y/x1ayu_job/internal/platform/apperr"
 )
 
 // 支持的语言标识常量。

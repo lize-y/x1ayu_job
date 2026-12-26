@@ -1,4 +1,4 @@
-package admin
+package httpadmin
 
 import (
 	"context"
@@ -13,10 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lize-y/x1ayu_job/internal/audit"
-	"github.com/lize-y/x1ayu_job/internal/auth"
-	"github.com/lize-y/x1ayu_job/internal/observability"
-	"github.com/lize-y/x1ayu_job/internal/scheduler"
+	"github.com/lize-y/x1ayu_job/internal/domain/audit"
+	"github.com/lize-y/x1ayu_job/internal/domain/auth"
+	"github.com/lize-y/x1ayu_job/internal/domain/perm"
+	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
+	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
 type fakeAuditAPI struct {
@@ -225,15 +226,15 @@ func TestSchedulerRoutesPermissionDenied(t *testing.T) {
 		path     string
 		wantPerm string
 	}{
-		{name: "接入点列表", method: http.MethodGet, path: "/api/v1/endpoints", wantPerm: "endpoint:read"},
-		{name: "接入点创建", method: http.MethodPost, path: "/endpoints", wantPerm: "endpoint:write"},
-		{name: "接入点切换", method: http.MethodPost, path: "/endpoints/order-center/toggle", wantPerm: "endpoint:write"},
-		{name: "任务列表", method: http.MethodGet, path: "/api/v1/jobs", wantPerm: "job:read"},
-		{name: "任务创建", method: http.MethodPost, path: "/jobs", wantPerm: "job:write"},
-		{name: "任务切换", method: http.MethodPost, path: "/jobs/order-center/close-order/toggle", wantPerm: "job:write"},
-		{name: "任务触发", method: http.MethodPost, path: "/jobs/order-center/close-order/trigger", wantPerm: "job:trigger"},
-		{name: "执行记录列表", method: http.MethodGet, path: "/api/v1/runs", wantPerm: "run:read"},
-		{name: "执行记录明细", method: http.MethodGet, path: "/api/v1/runs/run-1", wantPerm: "run:read"},
+		{name: "接入点列表", method: http.MethodGet, path: "/api/v1/endpoints", wantPerm: perm.EndpointRead},
+		{name: "接入点创建", method: http.MethodPost, path: "/endpoints", wantPerm: perm.EndpointWrite},
+		{name: "接入点切换", method: http.MethodPost, path: "/endpoints/order-center/toggle", wantPerm: perm.EndpointWrite},
+		{name: "任务列表", method: http.MethodGet, path: "/api/v1/jobs", wantPerm: perm.JobRead},
+		{name: "任务创建", method: http.MethodPost, path: "/jobs", wantPerm: perm.JobWrite},
+		{name: "任务切换", method: http.MethodPost, path: "/jobs/order-center/close-order/toggle", wantPerm: perm.JobWrite},
+		{name: "任务触发", method: http.MethodPost, path: "/jobs/order-center/close-order/trigger", wantPerm: perm.JobTrigger},
+		{name: "执行记录列表", method: http.MethodGet, path: "/api/v1/runs", wantPerm: perm.RunRead},
+		{name: "执行记录明细", method: http.MethodGet, path: "/api/v1/runs/run-1", wantPerm: perm.RunRead},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -291,8 +292,8 @@ func TestSchedulerWriteRoutesRequireCSRF(t *testing.T) {
 			t.Parallel()
 
 			authSvc := schedulerSessionAuth(map[string]bool{
-				"endpoint:read": true, "endpoint:write": true,
-				"job:read": true, "job:write": true, "job:trigger": true,
+				perm.EndpointRead: true, perm.EndpointWrite: true,
+				perm.JobRead: true, perm.JobWrite: true, perm.JobTrigger: true,
 			})
 			schedulerSvc := &fakeSchedulerAPI{}
 			router, auditSvc := newSchedulerTestRouter(t, authSvc, schedulerSvc)
@@ -344,7 +345,7 @@ func TestEndpointsHandlersMaskSecretsAndRenderFragments(t *testing.T) {
 				Status:          scheduler.EndpointStatusActive,
 			}},
 		}
-		authSvc := schedulerSessionAuth(map[string]bool{"endpoint:read": true})
+		authSvc := schedulerSessionAuth(map[string]bool{perm.EndpointRead: true})
 		router, _ := newSchedulerTestRouter(t, authSvc, schedulerSvc)
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/endpoints", http.NoBody)
@@ -383,7 +384,7 @@ func TestEndpointsHandlersMaskSecretsAndRenderFragments(t *testing.T) {
 				Status:        scheduler.EndpointStatusActive,
 			}},
 		}
-		authSvc := schedulerSessionAuth(map[string]bool{"endpoint:read": true})
+		authSvc := schedulerSessionAuth(map[string]bool{perm.EndpointRead: true})
 		router, _ := newSchedulerTestRouter(t, authSvc, schedulerSvc)
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/endpoints", http.NoBody)
@@ -431,7 +432,7 @@ func TestEndpointsHandlersMaskSecretsAndRenderFragments(t *testing.T) {
 				Status:          scheduler.EndpointStatusActive,
 			},
 		}
-		authSvc := schedulerSessionAuth(map[string]bool{"endpoint:read": true, "endpoint:write": true})
+		authSvc := schedulerSessionAuth(map[string]bool{perm.EndpointRead: true, perm.EndpointWrite: true})
 		router, auditSvc := newSchedulerTestRouter(t, authSvc, schedulerSvc)
 
 		payload, err := json.Marshal(map[string]any{
@@ -499,7 +500,7 @@ func TestEndpointsHandlersMaskSecretsAndRenderFragments(t *testing.T) {
 				Status:        scheduler.EndpointStatusDisabled,
 			},
 		}
-		authSvc := schedulerSessionAuth(map[string]bool{"endpoint:read": true, "endpoint:write": true})
+		authSvc := schedulerSessionAuth(map[string]bool{perm.EndpointRead: true, perm.EndpointWrite: true})
 		router, auditSvc := newSchedulerTestRouter(t, authSvc, schedulerSvc)
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/endpoints/order-center/toggle", http.NoBody)
@@ -549,7 +550,7 @@ func TestJobsHandlersCreateToggleTriggerAndAudit(t *testing.T) {
 				Status:              scheduler.JobStatusEnabled,
 			}},
 		}
-		authSvc := schedulerSessionAuth(map[string]bool{"job:read": true})
+		authSvc := schedulerSessionAuth(map[string]bool{perm.JobRead: true})
 		router, _ := newSchedulerTestRouter(t, authSvc, schedulerSvc)
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/jobs", http.NoBody)
@@ -592,7 +593,7 @@ func TestJobsHandlersCreateToggleTriggerAndAudit(t *testing.T) {
 				Status:              scheduler.JobStatusEnabled,
 			},
 		}
-		authSvc := schedulerSessionAuth(map[string]bool{"job:read": true, "job:write": true})
+		authSvc := schedulerSessionAuth(map[string]bool{perm.JobRead: true, perm.JobWrite: true})
 		router, auditSvc := newSchedulerTestRouter(t, authSvc, schedulerSvc)
 
 		requestBody := `{"project_id":"order-center","job_key":"close-order","name":"关闭超时订单","target_path":"/jobs/close-order","http_method":"POST","schedule_type":"MANUAL","payload":{"batch_size":10},"max_retries":2}`
@@ -638,7 +639,7 @@ func TestJobsHandlersCreateToggleTriggerAndAudit(t *testing.T) {
 				TargetPath: "/jobs/close-order",
 			},
 		}
-		authSvc := schedulerSessionAuth(map[string]bool{"job:read": true, "job:write": true})
+		authSvc := schedulerSessionAuth(map[string]bool{perm.JobRead: true, perm.JobWrite: true})
 		router, auditSvc := newSchedulerTestRouter(t, authSvc, schedulerSvc)
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/jobs/order-center/close-order/toggle", http.NoBody)
@@ -676,7 +677,7 @@ func TestJobsHandlersCreateToggleTriggerAndAudit(t *testing.T) {
 				Status:    scheduler.RunStatusPending,
 			},
 		}
-		authSvc := schedulerSessionAuth(map[string]bool{"job:read": true, "job:trigger": true})
+		authSvc := schedulerSessionAuth(map[string]bool{perm.JobRead: true, perm.JobTrigger: true})
 		router, auditSvc := newSchedulerTestRouter(t, authSvc, schedulerSvc)
 
 		form := url.Values{
@@ -760,7 +761,7 @@ func TestRunsHandlersListFilterFragmentAndDetail(t *testing.T) {
 		t.Parallel()
 
 		schedulerSvc := &fakeSchedulerAPI{runs: []scheduler.JobRun{run}}
-		authSvc := schedulerSessionAuth(map[string]bool{"run:read": true})
+		authSvc := schedulerSessionAuth(map[string]bool{perm.RunRead: true})
 		router, _ := newSchedulerTestRouter(t, authSvc, schedulerSvc)
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/runs?project_id=order-center&status=ACCEPTED", http.NoBody)
@@ -789,7 +790,7 @@ func TestRunsHandlersListFilterFragmentAndDetail(t *testing.T) {
 		t.Parallel()
 
 		schedulerSvc := &fakeSchedulerAPI{getRunRes: run, attempts: attempts}
-		authSvc := schedulerSessionAuth(map[string]bool{"run:read": true})
+		authSvc := schedulerSessionAuth(map[string]bool{perm.RunRead: true})
 		router, _ := newSchedulerTestRouter(t, authSvc, schedulerSvc)
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/runs/run-detail-1", http.NoBody)
@@ -819,7 +820,7 @@ func TestRunsHandlersListFilterFragmentAndDetail(t *testing.T) {
 		t.Parallel()
 
 		schedulerSvc := &fakeSchedulerAPI{getRunRes: run, attempts: attempts}
-		authSvc := schedulerSessionAuth(map[string]bool{"run:read": true})
+		authSvc := schedulerSessionAuth(map[string]bool{perm.RunRead: true})
 		router, _ := newSchedulerTestRouter(t, authSvc, schedulerSvc)
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/runs/run-detail-1", http.NoBody)
@@ -844,7 +845,7 @@ func TestRunsHandlersListFilterFragmentAndDetail(t *testing.T) {
 		t.Parallel()
 
 		schedulerSvc := &fakeSchedulerAPI{getRunErr: scheduler.ErrNotFound}
-		authSvc := schedulerSessionAuth(map[string]bool{"run:read": true})
+		authSvc := schedulerSessionAuth(map[string]bool{perm.RunRead: true})
 		router, _ := newSchedulerTestRouter(t, authSvc, schedulerSvc)
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/runs/missing-run", http.NoBody)

@@ -1,4 +1,4 @@
-package admin
+package httpadmin
 
 import (
 	"encoding/json"
@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lize-y/x1ayu_job/internal/scheduler"
+	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 )
 
 // EndpointView 为接入点脱敏后的页面与 API 视图，不包含任何密钥明文。

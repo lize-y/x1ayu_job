@@ -12,8 +12,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/lize-y/x1ayu_job/internal/audit"
-	"github.com/lize-y/x1ayu_job/internal/observability"
+	"github.com/lize-y/x1ayu_job/internal/domain/audit"
+	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
 // SessionCookieName 为管理台会话 Cookie 的默认名称。

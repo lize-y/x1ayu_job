@@ -13,13 +13,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lize-y/x1ayu_job/internal/admin"
-	"github.com/lize-y/x1ayu_job/internal/audit"
-	"github.com/lize-y/x1ayu_job/internal/auth"
-	"github.com/lize-y/x1ayu_job/internal/config"
-	"github.com/lize-y/x1ayu_job/internal/db"
-	"github.com/lize-y/x1ayu_job/internal/observability"
-	"github.com/lize-y/x1ayu_job/internal/scheduler"
+	"github.com/lize-y/x1ayu_job/internal/domain/audit"
+	"github.com/lize-y/x1ayu_job/internal/domain/auth"
+	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
+	"github.com/lize-y/x1ayu_job/internal/platform/config"
+	"github.com/lize-y/x1ayu_job/internal/platform/db"
+	"github.com/lize-y/x1ayu_job/internal/platform/observability"
+	"github.com/lize-y/x1ayu_job/internal/transport/httpadmin"
 	"github.com/lize-y/x1ayu_job/migrations"
 )
 
@@ -97,11 +97,11 @@ func run() error {
 		roleSvc := auth.NewRoleService(authStore, auditLogger)
 		menuSvc := auth.NewMenuService(authStore, auditLogger)
 
-		renderer, renderErr := admin.NewRenderer()
+		renderer, renderErr := httpadmin.NewRenderer()
 		if renderErr != nil {
 			return renderErr
 		}
-		handler := admin.NewHandler(authSvc, userSvc, roleSvc, menuSvc, schedulerStore, auditLogger, renderer)
+		handler := httpadmin.NewHandler(authSvc, userSvc, roleSvc, menuSvc, schedulerStore, auditLogger, renderer)
 
 		httpSrv = &http.Server{
 			Addr:              cfg.HTTPAddr,

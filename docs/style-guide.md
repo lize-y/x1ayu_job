@@ -63,7 +63,11 @@
 ### 1. 目录依赖边界
 - `cmd/*` 仅负责进程启动、配置加载、依赖注入与优雅停机，**禁止**编写核心业务逻辑。
 - `pkg/contract` 与 `pkg/jobsdk` 面向外部 Go 执行方直接复用，**仅允许依赖 Go 标准库**（`pkg/jobsdk` 可依赖 `pkg/contract`），禁止依赖数据库、第三方框架或 `internal/*` 包。
-- `internal/*` 各领域包之间禁止循环依赖；跨模块协作通过明确定义的最小接口解耦。
+- `internal/*` 严格遵循 `cmd -> transport -> domain -> platform` 三层单向依赖，禁止反向引用与循环依赖：
+  - `internal/transport/*`（如 `internal/transport/httpadmin`）：传输接入层，只调用 `domain` 与 `platform`；
+  - `internal/domain/*`（如 `auth`、`scheduler`、`audit`、`perm`）：核心领域层，只依赖 `platform` 与 `pkg`；
+  - `internal/platform/*`（如 `config`、`db`、`apperr`、`i18n`、`observability`、`notify`）：基础设施层，严禁依赖 `domain` 或 `transport`。
+- 所有 RBAC 权限码必须引用 `internal/domain/perm` 中的常量，严禁在路由与业务代码中硬编码权限码字符串；跨模块协作通过明确定义的最小接口解耦。
 
 ### 2. PostgreSQL、SQL 与 River 规范
 - 数据库驱动统一使用 `pgx/v5` + 参数化占位符（`$1, $2`），**严禁字符串拼接 SQL**。

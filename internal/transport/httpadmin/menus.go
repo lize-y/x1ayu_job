@@ -1,4 +1,4 @@
-package admin
+package httpadmin
 
 import (
 	"encoding/json"
@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lize-y/x1ayu_job/internal/auth"
+	"github.com/lize-y/x1ayu_job/internal/domain/auth"
 )
 
 // MenusPage 为菜单权限管理页面视图数据。

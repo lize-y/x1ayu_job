@@ -1,4 +1,4 @@
-package admin
+package httpadmin
 
 import (
 	"net/http"
@@ -6,7 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lize-y/x1ayu_job/internal/auth"
+	"github.com/lize-y/x1ayu_job/internal/domain/auth"
+	"github.com/lize-y/x1ayu_job/internal/domain/perm"
 )
 
 func testBasePage() BasePage {
@@ -14,12 +15,12 @@ func testBasePage() BasePage {
 		Title:       "用户管理",
 		User:        auth.SessionUser{ID: 1, Username: "admin", DisplayName: "系统管理员"},
 		CSRFToken:   "csrf-test-token",
-		Permissions: map[string]bool{"user:read": true, "user:write": true},
+		Permissions: map[string]bool{perm.UserRead: true, perm.UserWrite: true},
 		Nav: []auth.Menu{
 			{
-				ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: "system:manage", Path: "/",
+				ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: perm.SystemManage, Path: "/",
 				Children: []auth.Menu{
-					{ID: 2, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: "user:read", Path: "/users"},
+					{ID: 2, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: perm.UserRead, Path: "/users"},
 				},
 			},
 		},
@@ -74,7 +75,7 @@ func TestRendererFullPageAndHXFragment(t *testing.T) {
 		t.Parallel()
 
 		noWrite := page
-		noWrite.Permissions = map[string]bool{"user:read": true}
+		noWrite.Permissions = map[string]bool{perm.UserRead: true}
 		rec := httptest.NewRecorder()
 		if err := renderer.Render(rec, "users", "", http.StatusOK, noWrite); err != nil {
 			t.Fatalf("渲染无权限页面失败: %v", err)
@@ -136,10 +137,10 @@ func TestRendererFullPageAndHXFragment(t *testing.T) {
 			BasePage: BasePage{Title: "菜单权限", User: base.User, CSRFToken: base.CSRFToken, Permissions: base.Permissions},
 			Menus: []auth.Menu{
 				{
-					ID: 10, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: "system:manage", Path: "/",
+					ID: 10, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: perm.SystemManage, Path: "/",
 					Children: []auth.Menu{
-						{ID: 11, ParentID: &parentID, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: "user:read", Path: "/users"},
-						{ID: 12, ParentID: &parentID, Name: "创建用户按钮", Type: auth.MenuTypeButton, PermCode: "user:write"},
+						{ID: 11, ParentID: &parentID, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: perm.UserRead, Path: "/users"},
+						{ID: 12, ParentID: &parentID, Name: "创建用户按钮", Type: auth.MenuTypeButton, PermCode: perm.UserWrite},
 					},
 				},
 			},
@@ -152,7 +153,7 @@ func TestRendererFullPageAndHXFragment(t *testing.T) {
 		if strings.Contains(body, "<!doctype html>") {
 			t.Fatal("菜单树片段不应包含完整文档")
 		}
-		for _, want := range []string{`id="menus-tree"`, "系统管理", "用户管理", "user:write", "badge-button"} {
+		for _, want := range []string{`id="menus-tree"`, "系统管理", "用户管理", perm.UserWrite, "badge-button"} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("菜单树片段缺少 %q", want)
 			}

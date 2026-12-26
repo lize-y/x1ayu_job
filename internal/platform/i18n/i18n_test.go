@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lize-y/x1ayu_job/internal/apperr"
+	"github.com/lize-y/x1ayu_job/internal/platform/apperr"
 )
 
 func TestNormalizeLocale(t *testing.T) {

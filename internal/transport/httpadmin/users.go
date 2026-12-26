@@ -1,4 +1,4 @@
-package admin
+package httpadmin
 
 import (
 	"encoding/json"
@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/lize-y/x1ayu_job/internal/auth"
+	"github.com/lize-y/x1ayu_job/internal/domain/auth"
 )
 
 // UsersPage 为用户管理页面视图数据。

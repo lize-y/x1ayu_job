@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/lize-y/x1ayu_job/internal/audit"
+	"github.com/lize-y/x1ayu_job/internal/domain/audit"
 )
 
 type fakeAuthenticator struct {

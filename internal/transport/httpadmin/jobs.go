@@ -1,4 +1,4 @@
-package admin
+package httpadmin
 
 import (
 	"encoding/json"
@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lize-y/x1ayu_job/internal/observability"
-	"github.com/lize-y/x1ayu_job/internal/scheduler"
+	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
+	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
 // JobDefinitionView 为任务定义的页面与 API 视图，不包含业务 Payload 明文。

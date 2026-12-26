@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lize-y/x1ayu_job/internal/observability"
+	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
 // RunnerStore 为后台 Runner 依赖的定时规划与任务抢占存储接口。
