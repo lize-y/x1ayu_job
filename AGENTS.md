@@ -14,7 +14,7 @@ description: x1ayu_job 项目不可妥协的架构、状态机、River、htmx、
 
 ## 2. 包依赖边界
 - `cmd/*`：仅负责进程启动、配置加载、依赖注入与优雅停机，**严禁**包含核心业务逻辑。
-- `internal/contract`：仅包含纯 DTO、Header 常量、状态码与错误码定义，**严禁**依赖数据库、HTTP 服务或其他 `internal/*` 包。
+- `pkg/contract` 与 `pkg/jobsdk`：对外可复用的网关契约与执行方 SDK，**严禁**引入任何第三方依赖或 `internal/*` 包（仅允许 Go 标准库；`pkg/jobsdk` 可依赖 `pkg/contract`）。
 - `internal/*` 之间禁止循环依赖；遵循 Google Go 风格，在消费端按需定义最小接口（Accept interfaces, return structs）。
 
 ## 3. 状态机、PostgreSQL 与 River 不变量

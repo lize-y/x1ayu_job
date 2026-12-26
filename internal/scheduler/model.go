@@ -1,0 +1,187 @@
+// Package scheduler 实现 x1ayu_job 调度核心：Cron 到期规划、PostgreSQL SKIP LOCKED 抢占、
+// job_runs 显式状态机、指数退避重试与基于契约 HMAC-SHA256 的 HTTP 下发器。
+package scheduler
+
+import (
+	"errors"
+	"time"
+)
+
+// job_runs 状态机枚举，与 migrations/00002_init_scheduler_tables.sql 的 CHECK 约束一致。
+const (
+	RunStatusPending     = "PENDING"
+	RunStatusRetryWait   = "RETRY_WAIT"
+	RunStatusDispatching = "DISPATCHING"
+	RunStatusAccepted    = "ACCEPTED"
+	RunStatusSucceeded   = "SUCCEEDED"
+	RunStatusDead        = "DEAD"
+	RunStatusCanceled    = "CANCELED"
+)
+
+// job_attempts 投递结果枚举，与 migrations/00002_init_scheduler_tables.sql 的 CHECK 约束一致。
+const (
+	AttemptOutcomeSent         = "SENT"
+	AttemptOutcomeAccepted202  = "ACCEPTED_202"
+	AttemptOutcomeSucceeded    = "SUCCEEDED"
+	AttemptOutcomeRetryableErr = "RETRYABLE_ERR"
+	AttemptOutcomePermanentErr = "PERMANENT_ERR"
+	AttemptOutcomeLeaseExpired = "LEASE_EXPIRED"
+)
+
+// 接入点、任务定义与请求方法枚举。
+const (
+	EndpointStatusActive   = "ACTIVE"
+	EndpointStatusDisabled = "DISABLED"
+	JobStatusEnabled       = "ENABLED"
+	JobStatusDisabled      = "DISABLED"
+	ScheduleTypeCron       = "CRON"
+	ScheduleTypeManual     = "MANUAL"
+	HTTPMethodPost         = "POST"
+	HTTPMethodPut          = "PUT"
+)
+
+// 调度器默认租约与超时预算常量。
+const (
+	DefaultDispatchLeaseTTL = 60 * time.Second
+	DefaultAcceptedLeaseTTL = 300 * time.Second
+	DefaultHTTPTimeout      = 5 * time.Second
+	DefaultHTTPTimeoutMS    = 5000
+	MaxErrorBytes           = 1024
+	MaxResponseSummaryBytes = 4096
+)
+
+// 调度存储与状态机哨兵错误。
+var (
+	// ErrNotFound 表示目标执行记录、接入点或任务定义不存在。
+	ErrNotFound = errors.New("scheduler: 记录不存在")
+	// ErrDuplicate 表示唯一约束冲突。
+	ErrDuplicate = errors.New("scheduler: 记录已存在")
+	// ErrStateConflict 表示当前状态或 attempt 不满足条件更新要求。
+	ErrStateConflict = errors.New("scheduler: 执行记录状态或尝试序号不匹配")
+)
+
+// ProjectEndpoint 表示接入项目及其双 Key HMAC 签名配置。
+type ProjectEndpoint struct {
+	ID              int64
+	ProjectID       string
+	Name            string
+	BaseURL         string
+	ActiveKeyID     string
+	ActiveSecret    string
+	SecondaryKeyID  string
+	SecondarySecret string
+	HTTPTimeoutMS   int
+	Status          string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+// JobDefinition 表示任务的调度定义与重试策略。
+type JobDefinition struct {
+	ID                  int64
+	ProjectID           string
+	JobKey              string
+	Name                string
+	TargetPath          string
+	HTTPMethod          string
+	ScheduleType        string
+	CronExpr            string
+	Timezone            string
+	Payload             []byte
+	MaxRetries          int
+	AllowAsync          bool
+	DispatchLeaseTTLSec int
+	AcceptedLeaseTTLSec int
+	Status              string
+	NextTriggerAt       *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+}
+
+// JobRun 表示一次任务执行实例及其状态机字段。
+type JobRun struct {
+	ID                int64
+	RunID             string
+	ParentRunID       *string
+	ProjectID         string
+	JobKey            string
+	IdempotencyKey    string
+	Status            string
+	Attempt           int
+	MaxRetries        int
+	ScheduledAt       time.Time
+	NextRunAt         time.Time
+	LeaseUntil        *time.Time
+	CallbackTokenHash string
+	Payload           []byte
+	TraceID           string
+	IsReplay          bool
+	LastHTTPStatus    *int
+	LastError         string
+	FinishedAt        *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+// ClaimedRun 表示一次原子抢占成功的执行实例及本次投递租约时长。
+type ClaimedRun struct {
+	JobRun
+	DispatchLeaseTTL time.Duration
+}
+
+// AttemptRecord 表示一次 HTTP 投递的落库留痕内容。
+type AttemptRecord struct {
+	RunID           string
+	Attempt         int
+	Outcome         string
+	HTTPStatus      int
+	DurationMS      int64
+	ResponseSummary string
+	ErrorMessage    string
+	DispatchedAt    time.Time
+	CallbackAt      *time.Time
+}
+
+// CreateEndpointParams 表示创建接入点的输入参数。
+type CreateEndpointParams struct {
+	ProjectID       string
+	Name            string
+	BaseURL         string
+	ActiveKeyID     string
+	ActiveSecret    string
+	SecondaryKeyID  string
+	SecondarySecret string
+	HTTPTimeoutMS   int
+	Status          string
+}
+
+// CreateJobDefinitionParams 表示创建任务定义的输入参数。
+type CreateJobDefinitionParams struct {
+	ProjectID           string
+	JobKey              string
+	Name                string
+	TargetPath          string
+	HTTPMethod          string
+	ScheduleType        string
+	CronExpr            string
+	Timezone            string
+	Payload             []byte
+	MaxRetries          int
+	AllowAsync          bool
+	DispatchLeaseTTLSec int
+	AcceptedLeaseTTLSec int
+	Status              string
+	NextTriggerAt       *time.Time
+}
+
+// CreateManualRunParams 表示手动触发或死信重放创建 job_runs 的输入参数。
+type CreateManualRunParams struct {
+	ProjectID      string
+	JobKey         string
+	IdempotencyKey string
+	Payload        []byte
+	TraceID        string
+	ParentRunID    *string
+	IsReplay       bool
+	ScheduledAt    time.Time
+}

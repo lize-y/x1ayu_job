@@ -34,10 +34,13 @@ x1ayu_job/
 │   ├── scheduler/          # 调度内核：扫描、抢占、HTTP 下发、租约回收
 │   ├── worker/             # River 消费者：处理事务内入队的告警、死信补偿、下游事件
 │   └── admin-api/          # 管理台后端 + htmx 页面：RBAC、任务/接入点 CRUD、审计、重放、回调入口
+├── pkg/
+│   ├── contract/           # 对外复用网关契约：Header 常量、DTO、状态码分类、HMAC-SHA256 签密（仅标准库）
+│   └── jobsdk/             # 对外复用 Go 执行方 SDK：入站验签中间件、200/202 响应与异步回调客户端（仅标准库）
 ├── internal/
-│   ├── auth/               # RBAC 中间件 + 接入点 HMAC 签名/验签 + Callback Token
-│   ├── contract/           # 网关触发/回调 DTO、状态码语义（200/202/4xx/5xx）
-│   ├── scheduler/          # 状态机流转、PostgreSQL 抢占、租约扫描、指数退避
+│   ├── auth/               # 管理台登录会话、RBAC 权限管控与 CSRF 中间件
+│   ├── admin/              # 管理台 HTTP/htmx 路由处理器与模板渲染
+│   ├── scheduler/          # 状态机流转、PostgreSQL 抢占、Cron 触发、租约扫描、指数退避
 │   ├── queue/              # River 客户端封装、事务入队（InsertTx）与 Worker 定义
 │   ├── audit/              # 高危操作审计日志
 │   └── observability/      # 结构化日志、TraceID、Prometheus 指标

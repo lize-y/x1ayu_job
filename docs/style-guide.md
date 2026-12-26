@@ -62,7 +62,7 @@
 
 ### 1. 目录依赖边界
 - `cmd/*` 仅负责进程启动、配置加载、依赖注入与优雅停机，**禁止**编写核心业务逻辑。
-- `internal/contract` 只存放纯 DTO、Header 常量、状态码与错误码定义，**禁止**依赖数据库、HTTP 框架或业务包。
+- `pkg/contract` 与 `pkg/jobsdk` 面向外部 Go 执行方直接复用，**仅允许依赖 Go 标准库**（`pkg/jobsdk` 可依赖 `pkg/contract`），禁止依赖数据库、第三方框架或 `internal/*` 包。
 - `internal/*` 各领域包之间禁止循环依赖；跨模块协作通过明确定义的最小接口解耦。
 
 ### 2. PostgreSQL、SQL 与 River 规范

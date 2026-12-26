@@ -44,10 +44,10 @@
    - [x] 初始化 `go.mod` 与 `.env.example`（通过 `.env` 直连外部 PostgreSQL 16，不内置数据库编排）。
    - [x] 使用 **goose** 编写 `migrations/00001_init_rbac.sql`（用户、角色、菜单/按钮权限、会话、审计表及默认种子数据）。
    - [ ] 使用 **goose** 编写调度核心表迁移（`project_endpoints`、`job_definitions`、`job_runs`、`job_attempts`；River 队列表由 `rivermigrate` 自动管理）。
-2. **契约库与 Mock 网关**
-   - [ ] 实现 `internal/contract`（Header 常量、请求/响应 DTO、状态码分类函数）。
-   - [ ] 实现 `internal/auth`（HMAC-SHA256 签名/验签、时间戳窗口校验）。
-   - [ ] 实现 `scripts/mock-gateway`（支持通过路径或 Header 模拟 `200` / `202` / `400` / `429` / `500` / 慢响应 / 超时）。
+2. **对外契约库、执行方 SDK 与 Mock 网关**
+   - [ ] 实现 `pkg/contract`（纯标准库：Header 常量、触发/回调 DTO、状态码分类函数、HMAC-SHA256 9 行 Canonical 签名与双 Key 验签）。
+   - [ ] 实现 `pkg/jobsdk`（纯标准库 + `pkg/contract`：执行方入站验签中间件、`200/202` 响应辅助与异步回调客户端）。
+   - [ ] 实现 `scripts/mock-gateway`（基于 `pkg/jobsdk`，支持模拟 `200` / `202` / `400` / `429` / `500` / 慢响应 / 超时）。
 3. **状态机与 PostgreSQL 抢占内核**
    - [ ] 设计并实现 `job_runs` 状态机流转规则。
    - [ ] 实现基于 PostgreSQL `FOR UPDATE SKIP LOCKED` + `UPDATE ... RETURNING` 的批量抢占 SQL。

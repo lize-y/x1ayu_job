@@ -105,10 +105,10 @@
 | :--- | :--- | :---: | :--- | :--- |
 | **`200 OK`** | 同步执行成功 | 否 | `SUCCEEDED` | 任务立即终结 |
 | **`202 Accepted`** | 异步受理成功 | 否（等待回调） | `ACCEPTED` | 刷新 `lease_until = now + accepted_lease_ttl`，等待业务回调 |
-| **`429 Too Many Requests`** | 下游限流 | **是** | `PENDING`（超限则 `DEAD`） | 优先遵循 `Retry-After` 头，否则按指数退避 |
+| **`429 Too Many Requests`** | 下游限流 | **是** | `RETRY_WAIT`（超限则 `DEAD`） | 优先遵循 `Retry-After` 头，否则按指数退避 |
 | **其他 `4xx`**（400/401/403/404/422 等） | 客户端/契约错误 | **否** | `DEAD` | 不可自动恢复，直接进死信并通过 River `InsertTx` 事务内触发告警 |
-| **`5xx`**（500/502/503/504 等） | 下游服务端异常 | **是** | `PENDING`（超限则 `DEAD`） | 指数退避 + Jitter，`attempt` 达上限后进 `DEAD` |
-| **连接失败 / DNS / 读超时** | 网络或响应超时 | **是** | `PENDING`（超限则 `DEAD`） | 无法确认下游是否已执行，重发时保持原 `X-Idempotency-Key` |
+| **`5xx`**（500/502/503/504 等） | 下游服务端异常 | **是** | `RETRY_WAIT`（超限则 `DEAD`） | 指数退避 + Jitter，`attempt` 达上限后进 `DEAD` |
+| **连接失败 / DNS / 读超时** | 网络或响应超时 | **是** | `RETRY_WAIT`（超限则 `DEAD`） | 无法确认下游是否已执行，重发时保持原 `X-Idempotency-Key` |
 
 > **说明**：如果某个任务未启用异步模式却收到 `202`，调度器应视为契约不匹配并记为 `DEAD`（或在 Phase 2 中统一支持 `202`）。
 
