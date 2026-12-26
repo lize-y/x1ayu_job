@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/lize-y/x1ayu_job/internal/domain/auth"
 	"github.com/lize-y/x1ayu_job/internal/domain/perm"
 	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
+	"github.com/lize-y/x1ayu_job/internal/platform/i18n"
 	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
@@ -72,6 +74,12 @@ type AuditAPI interface {
 // BasePage 为所有管理台页面共享的视图数据。
 type BasePage struct {
 	Title       string
+	Section     string
+	ActiveNav   string
+	Locale      string
+	Theme       string
+	Path        string
+	Query       url.Values
 	User        auth.SessionUser
 	CSRFToken   string
 	Permissions map[string]bool
@@ -86,11 +94,35 @@ type LoginPage struct {
 	Username string
 }
 
+// DashboardStats 为概览页 KPI 卡片聚合数据，全部来自调度仓储真实查询。
+type DashboardStats struct {
+	EndpointTotal  int
+	EndpointActive int
+	JobTotal       int
+	JobEnabled     int
+	RunTotal       int
+	RunPending     int
+	RunRetryWait   int
+	RunAccepted    int
+	RunSucceeded   int
+	RunDead        int
+	RunCanceled    int
+}
+
 // DashboardPage 为概览页面视图数据。
 type DashboardPage struct {
 	BasePage
 	PermissionCount int
 	PermissionList  []string
+	Stats           DashboardStats
+	RecentRuns      []JobRunView
+}
+
+// EndpointTabView 为接入点切换 Tab 视图数据（用于任务定义页按接入点归属切换）。
+type EndpointTabView struct {
+	ProjectID string
+	Name      string
+	JobCount  int
 }
 
 // Handler 聚合管理台路由处理器依赖。
@@ -121,6 +153,7 @@ func NewHandler(authSvc AuthAPI, userSvc UserAPI, roleSvc RoleAPI, menuSvc MenuA
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 
+	mux.Handle("GET /static/", http.StripPrefix("/static/", h.renderer.AssetHandler()))
 	mux.HandleFunc("GET /healthz", h.handleHealthz)
 	mux.HandleFunc("GET /login", h.handleLoginPage)
 	mux.HandleFunc("POST /login", h.handleLoginSubmit)
@@ -175,7 +208,7 @@ func (h *Handler) Routes() http.Handler {
 	mux.Handle("GET /api/v1/runs", readGuard(perm.RunRead, h.handleListRuns))
 	mux.Handle("GET /api/v1/runs/{run_id}", readGuard(perm.RunRead, h.handleRunDetail))
 
-	return mux
+	return i18n.Middleware(mux)
 }
 
 func (h *Handler) handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -187,7 +220,8 @@ func (h *Handler) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	page := LoginPage{BasePage: BasePage{Title: "登录"}}
+	locale := i18n.LocaleFromContext(r.Context())
+	page := LoginPage{BasePage: BasePage{Title: i18n.T(locale, "common.login"), Locale: locale, Theme: themeFromRequest(r)}}
 	if err := h.renderer.Render(w, "login", "", http.StatusOK, page); err != nil {
 		h.renderFailed(r.Context(), err)
 		writeGenericError(w, r, http.StatusInternalServerError)
@@ -232,8 +266,9 @@ func (h *Handler) renderLoginError(w http.ResponseWriter, r *http.Request, usern
 		writeJSONError(w, status, "LOGIN_FAILED", message)
 		return
 	}
+	locale := i18n.LocaleFromContext(r.Context())
 	page := LoginPage{
-		BasePage: BasePage{Title: "登录", Error: message},
+		BasePage: BasePage{Title: i18n.T(locale, "common.login"), Locale: locale, Theme: themeFromRequest(r), Error: message},
 		Username: username,
 	}
 	if err := h.renderer.Render(w, "login", "", status, page); err != nil {
@@ -273,10 +308,18 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(perms)
 
+	stats, recent, statsErr := h.loadDashboardData(r)
+	if statsErr != nil {
+		h.logError(r.Context(), "聚合概览统计数据失败", statsErr)
+		writeGenericError(w, r, http.StatusInternalServerError)
+		return
+	}
+
 	if isAPIRequest(r) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"user":        base.User,
 			"permissions": perms,
+			"stats":       stats,
 		})
 		return
 	}
@@ -285,11 +328,71 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		BasePage:        base,
 		PermissionCount: len(perms),
 		PermissionList:  perms,
+		Stats:           stats,
+		RecentRuns:      recent,
 	}
 	if err := h.renderer.Render(w, "dashboard", "", http.StatusOK, page); err != nil {
 		h.renderFailed(r.Context(), err)
 		writeGenericError(w, r, http.StatusInternalServerError)
 	}
+}
+
+// loadDashboardData 从调度仓储聚合概览 KPI 与最近执行记录。
+func (h *Handler) loadDashboardData(r *http.Request) (DashboardStats, []JobRunView, error) {
+	var stats DashboardStats
+	recent := make([]JobRunView, 0)
+	if h.scheduler == nil {
+		return stats, recent, nil
+	}
+	endpoints, err := h.scheduler.ListEndpoints(r.Context())
+	if err != nil {
+		return stats, nil, fmt.Errorf("admin: 查询接入点统计失败: %w", err)
+	}
+	stats.EndpointTotal = len(endpoints)
+	for i := range endpoints {
+		if endpoints[i].Status == scheduler.EndpointStatusActive {
+			stats.EndpointActive++
+		}
+	}
+	defs, err := h.scheduler.ListJobDefinitions(r.Context())
+	if err != nil {
+		return stats, nil, fmt.Errorf("admin: 查询任务定义统计失败: %w", err)
+	}
+	stats.JobTotal = len(defs)
+	for i := range defs {
+		if defs[i].Status == scheduler.JobStatusEnabled {
+			stats.JobEnabled++
+		}
+	}
+	runs, err := h.scheduler.ListJobRuns(r.Context(), scheduler.JobRunFilter{Limit: 200})
+	if err != nil {
+		return stats, nil, fmt.Errorf("admin: 查询执行记录统计失败: %w", err)
+	}
+	stats.RunTotal = len(runs)
+	for i := range runs {
+		switch runs[i].Status {
+		case scheduler.RunStatusPending:
+			stats.RunPending++
+		case scheduler.RunStatusRetryWait:
+			stats.RunRetryWait++
+		case scheduler.RunStatusAccepted:
+			stats.RunAccepted++
+		case scheduler.RunStatusSucceeded:
+			stats.RunSucceeded++
+		case scheduler.RunStatusDead:
+			stats.RunDead++
+		case scheduler.RunStatusCanceled:
+			stats.RunCanceled++
+		}
+	}
+	limit := 8
+	if len(runs) < limit {
+		limit = len(runs)
+	}
+	for i := 0; i < limit; i++ {
+		recent = append(recent, toJobRunView(runs[i]))
+	}
+	return stats, recent, nil
 }
 
 func (h *Handler) basePage(r *http.Request, title string) (BasePage, error) {
@@ -305,13 +408,54 @@ func (h *Handler) basePage(r *http.Request, title string) (BasePage, error) {
 	if err != nil {
 		return BasePage{}, fmt.Errorf("admin: 查询当前用户导航菜单失败: %w", err)
 	}
+	locale := i18n.LocaleFromContext(r.Context())
+	section, activeNav := pageNavMeta(r.URL.Path)
 	return BasePage{
 		Title:       title,
+		Section:     section,
+		ActiveNav:   activeNav,
+		Locale:      locale,
+		Theme:       themeFromRequest(r),
+		Path:        r.URL.Path,
+		Query:       r.URL.Query(),
 		User:        session.User,
 		CSRFToken:   session.CSRFToken,
 		Permissions: perms,
 		Nav:         nav,
 	}, nil
+}
+
+// pageNavMeta 根据请求路径推导面包屑所属模块与侧栏激活项。
+func pageNavMeta(path string) (section, activeNav string) {
+	switch {
+	case path == "/" || path == "":
+		return "调度中心", "dashboard"
+	case strings.HasPrefix(path, "/endpoints"):
+		return "调度中心", "endpoints"
+	case strings.HasPrefix(path, "/jobs"):
+		return "调度中心", "jobs"
+	case strings.HasPrefix(path, "/runs"):
+		return "调度中心", "runs"
+	case strings.HasPrefix(path, "/users"):
+		return "系统管理", "users"
+	case strings.HasPrefix(path, "/roles"):
+		return "系统管理", "roles"
+	case strings.HasPrefix(path, "/menus"):
+		return "系统管理", "menus"
+	default:
+		return "调度中心", ""
+	}
+}
+
+// themeFromRequest 从 Cookie 读取主题偏好（light/dark），默认 light。
+func themeFromRequest(r *http.Request) string {
+	if r == nil {
+		return "light"
+	}
+	if cookie, err := r.Cookie("x1ayu_theme"); err == nil && cookie.Value == "dark" {
+		return "dark"
+	}
+	return "light"
 }
 
 func (h *Handler) actor(r *http.Request) auth.Actor {

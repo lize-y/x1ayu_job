@@ -1,15 +1,34 @@
 {{define "content"}}
-<div class="login-card">
-  <h1>登录 x1ayu_job</h1>
-  {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
-  <form method="post" action="/login">
-    <label>用户名
-      <input type="text" name="username" value="{{.Username}}" autocomplete="username" required>
-    </label>
-    <label>密码
-      <input type="password" name="password" autocomplete="current-password" required>
-    </label>
-    <button class="btn" type="submit">登录</button>
-  </form>
+<div class="login-page">
+  <header class="login-topbar">
+    <div class="login-topbar-left">
+      <span class="brand-mark" aria-hidden="true">X</span>
+      <span class="login-brand-name">x1ayu_job</span>
+      <span class="login-brand-sub">{{t .Locale "login.subtitle"}}</span>
+    </div>
+    {{template "lang_switch" .}}
+  </header>
+  <main class="login-main">
+    <div class="login-hero">
+      <span class="brand-mark brand-mark-lg" aria-hidden="true">X</span>
+      <h1 class="login-title">{{t .Locale "login.title"}}</h1>
+    </div>
+    <div class="login-card">
+      {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
+      <form class="form-stack" method="post" action="/login">
+        <label class="field">
+          <span class="field-label">{{t .Locale "login.username"}}</span>
+          <input class="input" type="text" name="username" value="{{.Username}}" autocomplete="username" required>
+        </label>
+        <label class="field">
+          <span class="field-label">{{t .Locale "login.password"}}</span>
+          <input class="input" type="password" name="password" autocomplete="current-password" required>
+        </label>
+        <button class="btn" type="submit">{{t .Locale "common.login"}}</button>
+      </form>
+      <div class="login-note">{{t .Locale "login.note"}}</div>
+    </div>
+  </main>
+  <footer class="login-footer">© 2026 x1ayu_job</footer>
 </div>
 {{end}}

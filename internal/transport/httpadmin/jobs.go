@@ -37,7 +37,11 @@ type JobDefinitionView struct {
 // JobsPage 为任务定义管理页面视图数据。
 type JobsPage struct {
 	BasePage
-	Jobs []JobDefinitionView
+	Jobs              []JobDefinitionView
+	Endpoints         []EndpointView
+	Projects          []EndpointTabView
+	SelectedProjectID string
+	SelectedEndpoint  *EndpointView
 }
 
 // JobTriggerResult 为手动触发任务后的 htmx 提示片段视图数据。
@@ -292,15 +296,56 @@ func (h *Handler) loadJobsPage(r *http.Request, message, errorMessage string) (J
 	if h.scheduler == nil {
 		return JobsPage{}, fmt.Errorf("admin: 未配置调度存储")
 	}
+	endpoints, err := h.scheduler.ListEndpoints(r.Context())
+	if err != nil {
+		return JobsPage{}, fmt.Errorf("admin: 查询接入点列表失败: %w", err)
+	}
 	defs, err := h.scheduler.ListJobDefinitions(r.Context())
 	if err != nil {
 		return JobsPage{}, fmt.Errorf("admin: 查询任务定义列表失败: %w", err)
 	}
+
+	jobCounts := make(map[string]int, len(endpoints))
+	for i := range defs {
+		jobCounts[defs[i].ProjectID]++
+	}
+	endpointViews := make([]EndpointView, 0, len(endpoints))
+	endpointByID := make(map[string]*EndpointView, len(endpoints))
+	projects := make([]EndpointTabView, 0, len(endpoints))
+	for i := range endpoints {
+		view := toEndpointView(endpoints[i])
+		view.JobCount = jobCounts[endpoints[i].ProjectID]
+		endpointViews = append(endpointViews, view)
+		projects = append(projects, EndpointTabView{
+			ProjectID: endpoints[i].ProjectID,
+			Name:      endpoints[i].Name,
+			JobCount:  jobCounts[endpoints[i].ProjectID],
+		})
+	}
+	for i := range endpointViews {
+		endpointByID[endpointViews[i].ProjectID] = &endpointViews[i]
+	}
+
+	selectedProjectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
+	if selectedProjectID == "" && len(projects) > 0 {
+		selectedProjectID = projects[0].ProjectID
+	}
+
 	views := make([]JobDefinitionView, 0, len(defs))
 	for i := range defs {
+		if selectedProjectID != "" && defs[i].ProjectID != selectedProjectID {
+			continue
+		}
 		views = append(views, toJobDefinitionView(defs[i]))
 	}
-	return JobsPage{BasePage: base, Jobs: views}, nil
+	return JobsPage{
+		BasePage:          base,
+		Jobs:              views,
+		Endpoints:         endpointViews,
+		Projects:          projects,
+		SelectedProjectID: selectedProjectID,
+		SelectedEndpoint:  endpointByID[selectedProjectID],
+	}, nil
 }
 
 func (h *Handler) renderJobsPage(w http.ResponseWriter, r *http.Request, fragment string, status int, page JobsPage) {

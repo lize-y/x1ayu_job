@@ -1,30 +1,43 @@
 {{define "content"}}
-<h1>用户管理</h1>
-{{if index .Permissions "user:write"}}
-<section class="card">
-  <h2>创建用户</h2>
-  <form hx-post="/users" hx-target="#users-table" hx-swap="outerHTML">
-    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-    <label>用户名
-      <input type="text" name="username" required>
-    </label>
-    <label>显示名称
-      <input type="text" name="display_name">
-    </label>
-    <label>初始密码（至少 8 位）
-      <input type="password" name="password" minlength="8" required>
-    </label>
-    <div class="checkbox-list">
-      {{range .Roles}}
-      <label class="inline"><input type="checkbox" name="role_ids" value="{{.ID}}">{{.Name}}（{{.Code}}）</label>
-      {{end}}
-    </div>
-    <div><button class="btn" type="submit">创建用户</button></div>
-  </form>
-</section>
+<div class="page-header">
+  <div class="page-header-title">
+    <h1 class="page-title">{{t .Locale "nav.users"}}</h1>
+    <p class="page-subtitle">{{t .Locale "users.subtitle"}}</p>
+  </div>
+  <div class="page-actions">
+    {{if hasPerm .Permissions "user:write"}}
+    <a class="btn" href="#user-create">{{t .Locale "users.create"}}</a>
+    {{end}}
+  </div>
+</div>
+
+{{if hasPerm .Permissions "user:write"}}
+<details class="card" id="user-create" style="margin-bottom:16px;">
+  <summary class="card-header" style="cursor:pointer;list-style:none;">
+    <span class="card-title">{{t .Locale "users.create"}}</span>
+    <span class="card-hint">{{t .Locale "users.create_hint"}}</span>
+  </summary>
+  <div class="card-body">
+    <form class="form-grid" hx-post="/users" hx-target="#users-table" hx-swap="outerHTML">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <label class="field"><span class="field-label">{{t .Locale "users.field.username"}}</span><input class="input" type="text" name="username" required></label>
+      <label class="field"><span class="field-label">{{t .Locale "users.field.display_name"}}</span><input class="input" type="text" name="display_name"></label>
+      <label class="field"><span class="field-label">{{t .Locale "users.field.password"}}</span><input class="input" type="password" name="password" minlength="8" required></label>
+      <div class="field">
+        <span class="field-label">{{t .Locale "users.field.roles"}}</span>
+        <div class="checkbox-grid">
+          {{range .Roles}}
+          <label class="checkbox-item"><input type="checkbox" name="role_ids" value="{{.ID}}">{{.Name}}（{{.Code}}）</label>
+          {{end}}
+        </div>
+      </div>
+      <div class="field" style="justify-content:flex-end;"><button class="btn" type="submit">{{t .Locale "users.create"}}</button></div>
+    </form>
+  </div>
+</details>
 {{end}}
+
 <section class="card">
-  <h2>用户列表</h2>
   {{template "users_table" .}}
 </section>
 {{end}}
@@ -32,43 +45,45 @@
 {{define "users_table"}}
 <div id="users-table">
   {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
-  {{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
-  <table>
-    <thead>
-      <tr><th>ID</th><th>用户名</th><th>显示名称</th><th>状态</th><th>角色</th><th>分配角色</th></tr>
-    </thead>
-    <tbody>
-      {{range .Users}}
-      <tr>
-        <td>{{.ID}}</td>
-        <td><code>{{.Username}}</code></td>
-        <td>{{.DisplayName}}</td>
-        <td>{{.Status}}</td>
-        <td>
-          {{range .Roles}}<span class="badge">{{.Name}}</span> {{else}}<span class="muted">未分配</span>{{end}}
-        </td>
-        <td>
-          {{if index $.Permissions "user:write"}}
-          {{$user := .}}
-          <form class="inline-form" hx-post="/users/{{.ID}}/roles" hx-target="#users-table" hx-swap="outerHTML">
+  {{if .Message}}<div class="alert alert-success" role="status">{{.Message}}</div>{{end}}
+  <div class="card-header">
+    <span class="card-title">{{t .Locale "users.list_title"}}（{{len .Users}}）</span>
+    <span class="card-hint">{{t .Locale "users.list_hint"}}</span>
+  </div>
+  {{range .Users}}
+  <div class="entity-row">
+    <div>
+      <div class="entity-row-title">{{.Username}} · {{.DisplayName}}</div>
+      <div class="entity-row-sub">{{t $.Locale "users.created_at"}} {{formatTime .CreatedAt}}</div>
+    </div>
+    <div class="entity-row-chip">
+      {{range .Roles}}<span class="chip">{{.Code}}</span> {{else}}<span class="muted-sm">{{t $.Locale "users.no_roles"}}</span>{{end}}
+    </div>
+    <div>
+      <span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span>
+    </div>
+    <div class="entity-row-actions">
+      {{if hasPerm $.Permissions "user:write"}}
+      {{$user := .}}
+      <details class="inline-details">
+        <summary class="btn btn-secondary">{{t $.Locale "users.assign_roles"}}</summary>
+        <div class="inline-details-body">
+          <form class="form-stack" hx-post="/users/{{.ID}}/roles" hx-target="#users-table" hx-swap="outerHTML">
             <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-            {{range $.Roles}}
-            <label class="inline">
-              <input type="checkbox" name="role_ids" value="{{.ID}}" {{if hasRoleID $user.Roles .ID}}checked{{end}}>
-              {{.Name}}
-            </label>
-            {{end}}
-            <button class="btn btn-small" type="submit">保存</button>
+            <div class="checkbox-grid">
+              {{range $.Roles}}
+              <label class="checkbox-item"><input type="checkbox" name="role_ids" value="{{.ID}}"{{if hasRoleID $user.Roles .ID}} checked{{end}}>{{.Name}}（{{.Code}}）</label>
+              {{end}}
+            </div>
+            <div><button class="btn btn-small" type="submit">{{t $.Locale "common.save"}}</button></div>
           </form>
-          {{else}}
-          <span class="muted">无操作权限</span>
-          {{end}}
-        </td>
-      </tr>
-      {{else}}
-      <tr><td colspan="6" class="muted">暂无用户</td></tr>
+        </div>
+      </details>
       {{end}}
-    </tbody>
-  </table>
+    </div>
+  </div>
+  {{else}}
+  <div class="table-empty">{{t $.Locale "users.empty"}}</div>
+  {{end}}
 </div>
 {{end}}

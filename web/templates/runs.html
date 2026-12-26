@@ -1,68 +1,84 @@
 {{define "content"}}
-<h1>执行记录</h1>
-<section class="card">
-  <h2>筛选与刷新</h2>
-  {{$status := .Filter.Status}}
-  <form id="runs-filter" class="inline-form" hx-get="/runs" hx-target="#runs-table" hx-swap="outerHTML" hx-push-url="true">
-    <label>项目标识
-      <input type="text" name="project_id" value="{{.Filter.ProjectID}}" placeholder="全部项目">
-    </label>
-    <label>任务键
-      <input type="text" name="job_key" value="{{.Filter.JobKey}}" placeholder="全部任务">
-    </label>
-    <label>状态
-      <select name="status">
-        <option value="">全部状态</option>
-        {{range .Statuses}}
-        <option value="{{.}}" {{if eq . $status}}selected{{end}}>{{.}}</option>
+<div class="page-header">
+  <div class="page-header-title">
+    <h1 class="page-title">{{t .Locale "nav.runs"}}</h1>
+    <p class="page-subtitle">{{t .Locale "runs.subtitle"}}</p>
+  </div>
+  <div class="page-actions">
+    {{$status := .Filter.Status}}
+    <form id="runs-filter" class="filter-bar" hx-get="/runs" hx-target="#runs-table" hx-swap="outerHTML" hx-push-url="true">
+      <select class="select select-sm" name="project_id" aria-label="{{t .Locale "runs.filter_project"}}">
+        <option value="">{{t .Locale "runs.project_all"}}</option>
+        {{range .Endpoints}}
+        <option value="{{.ProjectID}}"{{if eq .ProjectID $.Filter.ProjectID}} selected{{end}}>{{.ProjectID}}</option>
         {{end}}
       </select>
-    </label>
-    <div>
-      <button class="btn btn-small" type="submit">筛选</button>
-      <button class="btn btn-small btn-secondary" type="button" hx-get="/runs" hx-include="#runs-filter" hx-target="#runs-table" hx-swap="outerHTML">手动刷新</button>
-    </div>
-  </form>
-  <div id="runs-live" hx-get="/runs" hx-include="#runs-filter" hx-trigger="every 5s" hx-target="#runs-table" hx-swap="outerHTML"></div>
-</section>
+      <input class="input search-input" type="text" name="job_key" value="{{.Filter.JobKey}}" placeholder="{{t .Locale "runs.search_placeholder"}}">
+      <input type="hidden" name="status" value="{{$status}}">
+      <button class="btn btn-secondary" type="submit">{{t .Locale "common.refresh"}}</button>
+    </form>
+  </div>
+</div>
+
+<nav class="tabs" aria-label="{{t .Locale "runs.tabs"}}">
+  <a class="tab{{if eq .Filter.Status ""}} is-active{{end}}" href="{{runsURL .Path .Query ""}}">{{t .Locale "runs.tab.all"}} ({{.Counts.All}})</a>
+  <a class="tab{{if eq .Filter.Status "RETRY_WAIT"}} is-active{{end}}" href="{{runsURL .Path .Query "RETRY_WAIT"}}">{{t .Locale "runs.tab.retry"}} ({{.Counts.RetryWait}})</a>
+  <a class="tab{{if eq .Filter.Status "ACCEPTED"}} is-active{{end}}" href="{{runsURL .Path .Query "ACCEPTED"}}">{{t .Locale "runs.tab.accepted"}} ({{.Counts.Accepted}})</a>
+  <a class="tab{{if eq .Filter.Status "DEAD"}} is-active{{end}}" href="{{runsURL .Path .Query "DEAD"}}">{{t .Locale "runs.tab.dead"}} ({{.Counts.Dead}})</a>
+</nav>
+
 <section class="card">
-  <h2>记录列表</h2>
   {{template "runs_table" .}}
 </section>
+
+{{if .SelectedRun}}
+<section class="panel" style="margin-top:14px;">
+  <div class="panel-header">
+    <span class="panel-title">{{t .Locale "runs.attempts_title"}} · {{.SelectedRun.ProjectID}} / {{.SelectedRun.JobKey}}（{{.SelectedRun.RunID}}）</span>
+    <span class="panel-meta">X-Trace-ID: {{.SelectedRun.TraceID}}</span>
+  </div>
+  {{range .SelectedAttempts}}
+  <div class="attempt-row">
+    <span class="attempt-title">Attempt #{{.Attempt}}</span>
+    <span class="{{outcomePill .Outcome}}"><span class="pill-dot"></span>{{.Outcome}}</span>
+    <span class="attempt-summary">HTTP {{.HTTPStatus}} · {{.DurationMS}}ms{{if .ErrorMessage}} · {{.ErrorMessage}}{{end}}</span>
+  </div>
+  {{else}}
+  <div class="muted-sm">{{t .Locale "runs.attempts_empty"}}</div>
+  {{end}}
+</section>
+{{end}}
 {{end}}
 
 {{define "runs_table"}}
 <div id="runs-table">
   {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
-  {{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
-  <table>
-    <thead>
-      <tr>
-        <th>Run ID</th><th>项目标识</th><th>任务键</th><th>状态</th><th>尝试</th>
-        <th>计划时间</th><th>下次运行</th><th>最近 HTTP</th><th>最近错误</th>
-        <th>重放</th><th>创建时间</th><th>操作</th>
-      </tr>
-    </thead>
-    <tbody>
-      {{range .Runs}}
-      <tr>
-        <td><a href="/runs/{{pathEscape .RunID}}"><code>{{.RunID}}</code></a></td>
-        <td><code>{{.ProjectID}}</code></td>
-        <td><code>{{.JobKey}}</code></td>
-        <td>{{.Status}}</td>
-        <td>{{.Attempt}} / {{.MaxRetries}}</td>
-        <td>{{formatTime .ScheduledAt}}</td>
-        <td>{{formatTime .NextRunAt}}</td>
-        <td>{{formatIntPtr .LastHTTPStatus}}</td>
-        <td>{{if .LastError}}{{.LastError}}{{else}}<span class="muted">-</span>{{end}}</td>
-        <td>{{if .IsReplay}}<span class="badge">REPLAY</span>{{else}}<span class="muted">-</span>{{end}}</td>
-        <td>{{formatTime .CreatedAt}}</td>
-        <td><a class="btn btn-small" href="/runs/{{pathEscape .RunID}}">查看明细</a></td>
-      </tr>
-      {{else}}
-      <tr><td colspan="12" class="muted">暂无执行记录</td></tr>
-      {{end}}
-    </tbody>
-  </table>
+  {{if .Message}}<div class="alert alert-success" role="status">{{.Message}}</div>{{end}}
+  <div class="card-header">
+    <span class="card-title">{{t .Locale "runs.list_title"}}（{{len .Runs}}）</span>
+    <span class="card-hint">{{t .Locale "runs.list_hint"}}</span>
+  </div>
+  {{range .Runs}}
+  <div class="run-row{{if eq .RunID $.SelectedRunID}} is-selected{{end}}">
+    <div>
+      <span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span>
+    </div>
+    <div class="run-row-main">
+      <div class="run-row-title">{{.ProjectID}} / {{.JobKey}} · {{.RunID}}</div>
+      <div class="run-row-sub">{{formatTime .CreatedAt}}{{if .IsReplay}} · REPLAY{{end}}</div>
+    </div>
+    <div class="run-row-trace">
+      <span class="chip">{{if .TraceID}}{{.TraceID}}{{else}}-{{end}}</span>
+    </div>
+    <div class="run-row-result {{if eq .Status "SUCCEEDED"}}text-success{{else if eq .Status "DEAD"}}text-danger{{else if eq .Status "ACCEPTED"}}text-info{{else if eq .Status "RETRY_WAIT"}}text-warn{{end}}">
+      {{.Attempt}}/{{.MaxRetries}} · HTTP {{formatIntPtr .LastHTTPStatus}}
+    </div>
+    <div class="run-row-action">
+      <a class="btn btn-secondary btn-small" href="/runs/{{pathEscape .RunID}}">{{t $.Locale "runs.detail"}}</a>
+    </div>
+  </div>
+  {{else}}
+  <div class="table-empty">{{t .Locale "runs.empty"}}</div>
+  {{end}}
 </div>
 {{end}}

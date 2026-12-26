@@ -1,83 +1,94 @@
 {{define "layout"}}
 <!doctype html>
-<html lang="zh-CN">
+<html lang="{{.Locale}}" data-semantic="{{if eq .Theme "dark"}}dark{{else}}light{{end}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{.CSRFToken}}">
   <title>{{.Title}} - x1ayu_job</title>
-  <style>
-    :root { --bg: #f5f7fb; --card: #ffffff; --line: #dfe4ee; --text: #1e2636; --muted: #65708a; --primary: #2563eb; --danger: #dc2626; --ok: #15803d; }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--text); background: var(--bg); }
-    a { color: var(--primary); text-decoration: none; }
-    .shell { display: flex; min-height: 100vh; }
-    .sidebar { width: 220px; flex-shrink: 0; background: #111827; color: #e5e7eb; padding: 20px 14px; display: flex; flex-direction: column; gap: 18px; }
-    .brand { font-size: 20px; font-weight: 700; letter-spacing: 0.4px; }
-    .sidebar nav { display: flex; flex-direction: column; gap: 6px; flex: 1; }
-    .nav-link { color: #d1d5db; padding: 8px 10px; border-radius: 6px; display: block; }
-    .nav-link:hover { background: #1f2937; color: #ffffff; }
-    .nav-group { display: flex; flex-direction: column; gap: 4px; }
-    .nav-title { color: #9ca3af; font-size: 12px; padding: 4px 10px; }
-    .nav-children { display: flex; flex-direction: column; gap: 4px; padding-left: 8px; }
-    .user-box { border-top: 1px solid #374151; padding-top: 14px; font-size: 13px; display: flex; flex-direction: column; gap: 10px; }
-    .content { flex: 1; padding: 28px 34px; max-width: 1200px; }
-    h1 { margin-top: 0; font-size: 24px; }
-    h2 { font-size: 17px; margin: 0 0 14px; }
-    .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-bottom: 20px; }
-    .alert { padding: 10px 12px; border-radius: 8px; margin-bottom: 14px; font-size: 14px; }
-    .alert-error { background: #fef2f2; color: var(--danger); border: 1px solid #fecaca; }
-    .alert-success { background: #f0fdf4; color: var(--ok); border: 1px solid #bbf7d0; }
-    form { display: flex; flex-direction: column; gap: 10px; }
-    .inline-form { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
-    label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
-    label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--text); }
-    input[type="text"], input[type="password"], input[type="number"], select {
-      padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 14px; color: var(--text); background: #fff;
-    }
-    .btn { background: var(--primary); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font-size: 14px; cursor: pointer; }
-    .btn-secondary { background: #374151; }
-    .btn-small { padding: 5px 10px; font-size: 12px; }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; }
-    code { background: #eef2f7; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
-    .muted { color: var(--muted); font-size: 12px; }
-    .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; background: #e0e7ff; color: #3730a3; }
-    .badge-button { background: #fef3c7; color: #92400e; }
-    .tree, .tree-children { list-style: none; padding-left: 0; margin: 0; }
-    .tree-children { padding-left: 22px; margin-top: 8px; border-left: 1px dashed var(--line); }
-    .tree-node { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
-    .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-    .login-card { width: 360px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 26px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08); }
-    .login-card h1 { font-size: 21px; margin-bottom: 18px; }
-    .checkbox-list { display: flex; flex-wrap: wrap; gap: 8px 14px; }
-  </style>
+  <link rel="stylesheet" href="{{assetURL "app.css"}}">
+  <script>
+    // 首屏渲染前恢复主题偏好，避免亮暗闪烁。
+    (function () {
+      try {
+        var saved = localStorage.getItem('x1ayu_theme');
+        if (saved === 'dark' || saved === 'light') {
+          document.documentElement.setAttribute('data-semantic', saved);
+        }
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
 {{if .User.ID}}
-  <div class="shell">
-    <aside class="sidebar">
-      <div class="brand">x1ayu_job</div>
-      <nav>
-        <a class="nav-link" href="/">概览</a>
-        {{template "nav_items" .Nav}}
-      </nav>
-      <div class="user-box">
-        <div>{{.User.DisplayName}}（{{.User.Username}}）</div>
-        <form method="post" action="/logout">
-          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-          <button class="btn btn-secondary btn-small" type="submit">退出登录</button>
-        </form>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">X</span>
+          <span>x1ayu_job</span>
+        </a>
+        <span class="breadcrumb" aria-label="breadcrumb">
+          <span class="sep">/</span>
+          <span>{{.Section}}</span>
+          <span class="sep">/</span>
+          <span class="crumb-current">{{.Title}}</span>
+        </span>
       </div>
-    </aside>
-    <main class="content">
-      {{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
-      {{template "content" .}}
-    </main>
+      <div class="topbar-right">
+        <span class="topbar-pill" title="{{t .Locale "scheduler.status"}}">
+          <span class="dot dot-success" aria-hidden="true"></span>
+          <span>{{t .Locale "scheduler.online"}}</span>
+        </span>
+        {{template "lang_switch" .}}
+        <button type="button" class="theme-toggle" id="theme-toggle" aria-label="{{t .Locale "theme.toggle"}}" title="{{t .Locale "theme.toggle"}}">
+          <span id="theme-toggle-icon" aria-hidden="true">◐</span>
+        </button>
+        <span class="user-avatar" title="{{.User.DisplayName}}（{{.User.Username}}）" aria-label="{{.User.Username}}">{{userInitial .User.DisplayName .User.Username}}</span>
+      </div>
+    </header>
+    <div class="app-body">
+      <aside class="sidebar" aria-label="{{t .Locale "nav.main"}}">
+        <nav class="sidebar-nav">
+          {{if hasAnyPerm .Permissions "scheduler:manage" "endpoint:read" "job:read" "run:read"}}
+          <div class="nav-group">
+            <div class="nav-group-title">{{t .Locale "nav.group.scheduler"}}</div>
+            <a class="nav-link{{if eq .ActiveNav "dashboard"}} is-active{{end}}" href="/">{{t .Locale "nav.dashboard"}}</a>
+            {{if hasPerm .Permissions "endpoint:read"}}<a class="nav-link{{if eq .ActiveNav "endpoints"}} is-active{{end}}" href="/endpoints">{{t .Locale "nav.endpoints"}}</a>{{end}}
+            {{if hasPerm .Permissions "job:read"}}<a class="nav-link{{if eq .ActiveNav "jobs"}} is-active{{end}}" href="/jobs">{{t .Locale "nav.jobs"}}</a>{{end}}
+            {{if hasPerm .Permissions "run:read"}}<a class="nav-link{{if eq .ActiveNav "runs"}} is-active{{end}}" href="/runs">{{t .Locale "nav.runs"}}</a>{{end}}
+          </div>
+          {{end}}
+          {{if hasAnyPerm .Permissions "system:manage" "user:read" "role:read" "menu:read"}}
+          <div class="nav-group">
+            <div class="nav-group-title">{{t .Locale "nav.group.system"}}</div>
+            {{if hasPerm .Permissions "user:read"}}<a class="nav-link{{if eq .ActiveNav "users"}} is-active{{end}}" href="/users">{{t .Locale "nav.users"}}</a>{{end}}
+            {{if hasPerm .Permissions "role:read"}}<a class="nav-link{{if eq .ActiveNav "roles"}} is-active{{end}}" href="/roles">{{t .Locale "nav.roles"}}</a>{{end}}
+            {{if hasPerm .Permissions "menu:read"}}<a class="nav-link{{if eq .ActiveNav "menus"}} is-active{{end}}" href="/menus">{{t .Locale "nav.menus"}}</a>{{end}}
+          </div>
+          {{end}}
+        </nav>
+        <div class="sidebar-footer">
+          <div class="sidebar-user">
+            <span class="sidebar-user-name">{{.User.DisplayName}}</span>
+            <span class="sidebar-user-login">{{.User.Username}}</span>
+          </div>
+          <form class="logout-form" method="post" action="/logout">
+            <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+            <button class="logout-button" type="submit">{{t .Locale "common.logout"}}</button>
+          </form>
+        </div>
+      </aside>
+      <main class="main">
+        <div class="page">
+          {{if .Message}}<div class="alert alert-success" role="status">{{.Message}}</div>{{end}}
+          {{template "content" .}}
+        </div>
+      </main>
+    </div>
   </div>
 {{else}}
-  <main class="login-wrap">{{template "content" .}}</main>
+  {{template "content" .}}
 {{end}}
 <script src="https://unpkg.com/htmx.org@2.0.4"></script>
 <script>
@@ -87,20 +98,34 @@
       evt.detail.headers['X-CSRF-Token'] = meta.content;
     }
   });
+
+  // 主题切换：写入 localStorage 持久化，并即时更新根节点 data-semantic。
+  (function () {
+    var root = document.documentElement;
+    var button = document.getElementById('theme-toggle');
+    var icon = document.getElementById('theme-toggle-icon');
+    if (!button) { return; }
+    function sync() {
+      var dark = root.getAttribute('data-semantic') === 'dark';
+      if (icon) { icon.textContent = dark ? '☀' : '◐'; }
+      button.setAttribute('aria-pressed', dark ? 'true' : 'false');
+    }
+    sync();
+    button.addEventListener('click', function () {
+      var next = root.getAttribute('data-semantic') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-semantic', next);
+      try { localStorage.setItem('x1ayu_theme', next); } catch (e) {}
+      sync();
+    });
+  })();
 </script>
 </body>
 </html>
 {{end}}
 
-{{define "nav_items"}}
-{{range .}}
-  {{if .Children}}
-    <div class="nav-group">
-      <span class="nav-title">{{.Name}}</span>
-      <div class="nav-children">{{template "nav_items" .Children}}</div>
-    </div>
-  {{else}}
-    <a class="nav-link" href="{{.Path}}">{{.Name}}</a>
-  {{end}}
-{{end}}
+{{define "lang_switch"}}
+<div class="lang-switch" role="group" aria-label="Language">
+  <a class="lang-option{{if eq .Locale "zh-CN"}} is-active{{end}}" href="{{langURL .Path .Query "zh-CN"}}">zh-CN</a>
+  <a class="lang-option{{if eq .Locale "en-US"}} is-active{{end}}" href="{{langURL .Path .Query "en-US"}}">EN</a>
+</div>
 {{end}}

@@ -1,56 +1,60 @@
 {{define "content"}}
-<h1>执行记录明细</h1>
-<p><a href="/runs">← 返回执行记录</a></p>
+<div class="page-header">
+  <div class="page-header-title">
+    <h1 class="page-title">{{t .Locale "run_detail.title"}}</h1>
+    <p class="page-subtitle">{{.Run.ProjectID}} / {{.Run.JobKey}} · {{.Run.RunID}}</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="/runs">{{t .Locale "common.back"}}</a>
+  </div>
+</div>
+
+{{$run := .Run}}
 <section class="card">
-  <h2>执行汇总</h2>
-  {{$run := .Run}}
-  <table>
-    <tbody>
-      <tr><th>Run ID</th><td><code>{{$run.RunID}}</code></td></tr>
-      <tr><th>父 Run ID</th><td>{{formatStringPtr $run.ParentRunID}}</td></tr>
-      <tr><th>项目标识</th><td><code>{{$run.ProjectID}}</code></td></tr>
-      <tr><th>任务键</th><td><code>{{$run.JobKey}}</code></td></tr>
-      <tr><th>幂等键</th><td><code>{{$run.IdempotencyKey}}</code></td></tr>
-      <tr><th>状态</th><td>{{$run.Status}}</td></tr>
-      <tr><th>尝试次数</th><td>{{$run.Attempt}} / {{$run.MaxRetries}}</td></tr>
-      <tr><th>计划时间</th><td>{{formatTime $run.ScheduledAt}}</td></tr>
-      <tr><th>下次运行</th><td>{{formatTime $run.NextRunAt}}</td></tr>
-      <tr><th>租约到期</th><td>{{formatTimePtr $run.LeaseUntil}}</td></tr>
-      <tr><th>最近 HTTP 状态码</th><td>{{formatIntPtr $run.LastHTTPStatus}}</td></tr>
-      <tr><th>最近错误</th><td>{{if $run.LastError}}{{$run.LastError}}{{else}}-{{end}}</td></tr>
-      <tr><th>是否重放</th><td>{{if $run.IsReplay}}是{{else}}否{{end}}</td></tr>
-      <tr><th>Trace ID</th><td><code>{{$run.TraceID}}</code></td></tr>
-      <tr><th>完成时间</th><td>{{formatTimePtr $run.FinishedAt}}</td></tr>
-      <tr><th>创建时间</th><td>{{formatTime $run.CreatedAt}}</td></tr>
-      <tr><th>更新时间</th><td>{{formatTime $run.UpdatedAt}}</td></tr>
-    </tbody>
-  </table>
+  <div class="card-header">
+    <span class="card-title">{{t .Locale "run_detail.summary"}}</span>
+    <span class="card-hint">X-Trace-ID: {{if $run.TraceID}}{{$run.TraceID}}{{else}}-{{end}}</span>
+  </div>
+  <div class="table-wrap">
+    <table class="table kv-table">
+      <tbody>
+        <tr><th>Run ID</th><td><code>{{$run.RunID}}</code></td></tr>
+        <tr><th>{{t .Locale "run_detail.parent_run"}}</th><td>{{if $run.ParentRunID}}<code>{{formatStringPtr $run.ParentRunID}}</code>{{else}}<span class="muted">-</span>{{end}}</td></tr>
+        <tr><th>{{t .Locale "run_detail.project_id"}}</th><td><code>{{$run.ProjectID}}</code></td></tr>
+        <tr><th>{{t .Locale "run_detail.job_key"}}</th><td><code>{{$run.JobKey}}</code></td></tr>
+        <tr><th>{{t .Locale "run_detail.idempotency_key"}}</th><td><code>{{$run.IdempotencyKey}}</code></td></tr>
+        <tr><th>{{t .Locale "run_detail.status"}}</th><td><span class="{{statusPill $run.Status}}"><span class="pill-dot"></span>{{$run.Status}}</span></td></tr>
+        <tr><th>{{t .Locale "run_detail.attempts"}}</th><td>{{$run.Attempt}} / {{$run.MaxRetries}}</td></tr>
+        <tr><th>{{t .Locale "run_detail.scheduled_at"}}</th><td>{{formatTime $run.ScheduledAt}}</td></tr>
+        <tr><th>{{t .Locale "run_detail.next_run_at"}}</th><td>{{formatTime $run.NextRunAt}}</td></tr>
+        <tr><th>{{t .Locale "run_detail.lease_until"}}</th><td>{{formatTimePtr $run.LeaseUntil}}</td></tr>
+        <tr><th>{{t .Locale "run_detail.last_http"}}</th><td>{{formatIntPtr $run.LastHTTPStatus}}</td></tr>
+        <tr><th>{{t .Locale "run_detail.last_error"}}</th><td>{{if $run.LastError}}<span class="text-danger">{{$run.LastError}}</span>{{else}}<span class="muted">-</span>{{end}}</td></tr>
+        <tr><th>{{t .Locale "run_detail.is_replay"}}</th><td>{{if $run.IsReplay}}<span class="pill pill-info"><span class="pill-dot"></span>REPLAY</span>{{else}}{{t .Locale "run_detail.no"}}{{end}}</td></tr>
+        <tr><th>{{t .Locale "run_detail.trace_id"}}</th><td><code>{{if $run.TraceID}}{{$run.TraceID}}{{else}}-{{end}}</code></td></tr>
+        <tr><th>{{t .Locale "run_detail.finished_at"}}</th><td>{{formatTimePtr $run.FinishedAt}}</td></tr>
+        <tr><th>{{t .Locale "run_detail.created_at"}}</th><td>{{formatTime $run.CreatedAt}}</td></tr>
+        <tr><th>{{t .Locale "run_detail.updated_at"}}</th><td>{{formatTime $run.UpdatedAt}}</td></tr>
+      </tbody>
+    </table>
+  </div>
 </section>
-<section class="card">
-  <h2>投递明细</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Attempt</th><th>Outcome</th><th>HTTP 状态码</th><th>耗时(ms)</th>
-        <th>响应摘要</th><th>错误信息</th><th>投递时间</th><th>回调时间</th>
-      </tr>
-    </thead>
-    <tbody>
-      {{range .Attempts}}
-      <tr>
-        <td>{{.Attempt}}</td>
-        <td>{{.Outcome}}</td>
-        <td>{{.HTTPStatus}}</td>
-        <td>{{.DurationMS}}</td>
-        <td>{{if .ResponseSummary}}<code>{{.ResponseSummary}}</code>{{else}}<span class="muted">-</span>{{end}}</td>
-        <td>{{if .ErrorMessage}}{{.ErrorMessage}}{{else}}<span class="muted">-</span>{{end}}</td>
-        <td>{{formatTime .DispatchedAt}}</td>
-        <td>{{formatTimePtr .CallbackAt}}</td>
-      </tr>
-      {{else}}
-      <tr><td colspan="8" class="muted">暂无投递明细</td></tr>
-      {{end}}
-    </tbody>
-  </table>
+
+<section class="card" style="margin-top:16px;">
+  <div class="card-header">
+    <span class="card-title">{{t .Locale "run_detail.attempts_title"}}（{{len .Attempts}}）</span>
+    <span class="card-hint">{{t .Locale "run_detail.attempts_hint"}}</span>
+  </div>
+  <div class="card-body">
+    {{range .Attempts}}
+    <div class="attempt-row">
+      <span class="attempt-title">Attempt #{{.Attempt}}</span>
+      <span class="{{outcomePill .Outcome}}"><span class="pill-dot"></span>{{.Outcome}}</span>
+      <span class="attempt-summary">HTTP {{.HTTPStatus}} · {{.DurationMS}}ms · {{formatTime .DispatchedAt}}{{if .CallbackAt}} · {{t $.Locale "run_detail.callback_at"}} {{formatTimePtr .CallbackAt}}{{end}}{{if .ResponseSummary}} · {{.ResponseSummary}}{{end}}{{if .ErrorMessage}} · {{.ErrorMessage}}{{end}}</span>
+    </div>
+    {{else}}
+    <div class="table-empty">{{t .Locale "run_detail.attempts_empty"}}</div>
+    {{end}}
+  </div>
 </section>
 {{end}}

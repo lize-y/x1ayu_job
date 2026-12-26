@@ -1,11 +1,84 @@
 {{define "content"}}
-<h1>概览</h1>
+<div class="page-header">
+  <div class="page-header-title">
+    <h1 class="page-title">{{t .Locale "nav.dashboard"}}</h1>
+    <p class="page-subtitle">{{t .Locale "dashboard.subtitle"}}</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-secondary" href="/">{{t .Locale "common.refresh"}}</a>
+    <a class="btn" href="/jobs">{{t .Locale "dashboard.manual"}}</a>
+  </div>
+</div>
+
+<section class="kpi-grid" aria-label="{{t .Locale "dashboard.kpi"}}">
+  <div class="kpi-card">
+    <span class="kpi-label">{{t .Locale "dashboard.kpi.endpoints"}}</span>
+    <div class="kpi-row">
+      <span class="kpi-value">{{.Stats.EndpointTotal}}</span>
+      <span class="pill pill-success"><span class="pill-dot"></span>{{t .Locale "dashboard.kpi.endpoints_active"}} {{.Stats.EndpointActive}}</span>
+    </div>
+    <span class="kpi-sub">{{t .Locale "dashboard.kpi.endpoints_sub"}}</span>
+  </div>
+  <div class="kpi-card">
+    <span class="kpi-label">{{t .Locale "dashboard.kpi.jobs"}}</span>
+    <div class="kpi-row">
+      <span class="kpi-value">{{.Stats.JobEnabled}}</span>
+      <span class="pill pill-info"><span class="pill-dot"></span>{{t .Locale "dashboard.kpi.jobs_total"}} {{.Stats.JobTotal}}</span>
+    </div>
+    <span class="kpi-sub">{{t .Locale "dashboard.kpi.jobs_sub"}}</span>
+  </div>
+  <div class="kpi-card">
+    <span class="kpi-label">{{t .Locale "dashboard.kpi.runs"}}</span>
+    <div class="kpi-row">
+      <span class="kpi-value">{{.Stats.RunTotal}}</span>
+      <span class="pill pill-success"><span class="pill-dot"></span>{{.Stats.RunSucceeded}} SUCCEEDED</span>
+    </div>
+    <span class="kpi-sub">ACCEPTED {{.Stats.RunAccepted}} · RETRY_WAIT {{.Stats.RunRetryWait}}</span>
+  </div>
+  <div class="kpi-card">
+    <span class="kpi-label">{{t .Locale "dashboard.kpi.dead"}}</span>
+    <div class="kpi-row">
+      <span class="kpi-value">{{.Stats.RunDead}}</span>
+      <span class="pill pill-danger"><span class="pill-dot"></span>{{t .Locale "dashboard.kpi.dead_replay"}}</span>
+    </div>
+    <span class="kpi-sub">{{t .Locale "dashboard.kpi.dead_sub"}}</span>
+  </div>
+</section>
+
 <section class="card">
-  <h2>当前登录信息</h2>
-  <p>用户名：<code>{{.User.Username}}</code>，显示名称：{{.User.DisplayName}}</p>
-  <p>已授予权限码数量：{{.PermissionCount}}</p>
-  <div class="checkbox-list">
-    {{range .PermissionList}}<code>{{.}}</code>{{end}}
+  <div class="card-header">
+    <span class="card-title">{{t .Locale "dashboard.recent"}}</span>
+    <span class="card-hint">{{t .Locale "dashboard.recent_hint"}}</span>
+  </div>
+  {{if .RecentRuns}}
+  <ul class="run-list">
+    {{range .RecentRuns}}
+    <li class="run-list-item">
+      <div class="run-list-left">
+        <span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span>
+        <a class="run-list-job" href="/runs/{{pathEscape .RunID}}">{{.ProjectID}} / {{.JobKey}}</a>
+      </div>
+      <div class="run-list-right">
+        <span>{{if .LastHTTPStatus}}HTTP {{.LastHTTPStatus}} · {{else}}— · {{end}}{{.Attempt}}/{{.MaxRetries}}</span>
+        <span>{{formatTime .UpdatedAt}}</span>
+      </div>
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <div class="table-empty">{{t .Locale "dashboard.recent_empty"}}</div>
+  {{end}}
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <span class="card-title">{{t .Locale "dashboard.perms"}}（{{.PermissionCount}}）</span>
+    <span class="card-hint">{{.User.Username}} · {{.User.DisplayName}}</span>
+  </div>
+  <div class="card-body">
+    <div class="checkbox-grid">
+      {{range .PermissionList}}<span class="chip chip-plain">{{.}}</span>{{end}}
+    </div>
   </div>
 </section>
 {{end}}
