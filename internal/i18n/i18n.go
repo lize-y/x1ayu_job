@@ -30,29 +30,52 @@ const (
 	CookieLocaleName = "x1ayu_lang"
 )
 
+// 通用多语言文案键常量，供业务代码安全引用，避免手写魔法字符串。
+const (
+	KeyCommonAppName      = "common.app_name"
+	KeyCommonLogin        = "common.login"
+	KeyCommonLogout       = "common.logout"
+	KeyCommonSave         = "common.save"
+	KeyCommonCancel       = "common.cancel"
+	KeyCommonConfirm      = "common.confirm"
+	KeyCommonDelete       = "common.delete"
+	KeyCommonEdit         = "common.edit"
+	KeyCommonCreate       = "common.create"
+	KeyCommonSearch       = "common.search"
+	KeyCommonReset        = "common.reset"
+	KeyCommonRefresh      = "common.refresh"
+	KeyCommonBack         = "common.back"
+	KeyCommonSubmit       = "common.submit"
+	KeyCommonLoading      = "common.loading"
+	KeyCommonSuccess      = "common.success"
+	KeyCommonFailed       = "common.failed"
+	KeyCommonEmpty        = "common.empty"
+	KeyCommonUnauthorized = "common.unauthorized"
+)
+
 type localeContextKey struct{}
 
 var catalogs = map[string]map[string]string{
 	LocaleZhCN: {
-		"common.app_name":                "任务调度管理台",
-		"common.login":                   "登录",
-		"common.logout":                  "退出登录",
-		"common.save":                    "保存",
-		"common.cancel":                  "取消",
-		"common.confirm":                 "确认",
-		"common.delete":                  "删除",
-		"common.edit":                    "编辑",
-		"common.create":                  "新建",
-		"common.search":                  "搜索",
-		"common.reset":                   "重置",
-		"common.refresh":                 "刷新",
-		"common.back":                    "返回",
-		"common.submit":                  "提交",
-		"common.loading":                 "加载中...",
-		"common.success":                 "操作成功",
-		"common.failed":                  "操作失败",
-		"common.empty":                   "暂无数据",
-		"common.unauthorized":            "请先登录",
+		KeyCommonAppName:                 "任务调度管理台",
+		KeyCommonLogin:                   "登录",
+		KeyCommonLogout:                  "退出登录",
+		KeyCommonSave:                    "保存",
+		KeyCommonCancel:                  "取消",
+		KeyCommonConfirm:                 "确认",
+		KeyCommonDelete:                  "删除",
+		KeyCommonEdit:                    "编辑",
+		KeyCommonCreate:                  "新建",
+		KeyCommonSearch:                  "搜索",
+		KeyCommonReset:                   "重置",
+		KeyCommonRefresh:                 "刷新",
+		KeyCommonBack:                    "返回",
+		KeyCommonSubmit:                  "提交",
+		KeyCommonLoading:                 "加载中...",
+		KeyCommonSuccess:                 "操作成功",
+		KeyCommonFailed:                  "操作失败",
+		KeyCommonEmpty:                   "暂无数据",
+		KeyCommonUnauthorized:            "请先登录",
 		apperr.MessageKeyInvalidArgument: "请求参数不合法",
 		apperr.MessageKeyUnauthorized:    "未认证或登录已失效",
 		apperr.MessageKeyForbidden:       "无权执行该操作",
@@ -62,25 +85,25 @@ var catalogs = map[string]map[string]string{
 		apperr.MessageKeyInternal:        "服务内部错误，请稍后重试",
 	},
 	LocaleEnUS: {
-		"common.app_name":                "Job Scheduling Console",
-		"common.login":                   "Sign in",
-		"common.logout":                  "Sign out",
-		"common.save":                    "Save",
-		"common.cancel":                  "Cancel",
-		"common.confirm":                 "Confirm",
-		"common.delete":                  "Delete",
-		"common.edit":                    "Edit",
-		"common.create":                  "Create",
-		"common.search":                  "Search",
-		"common.reset":                   "Reset",
-		"common.refresh":                 "Refresh",
-		"common.back":                    "Back",
-		"common.submit":                  "Submit",
-		"common.loading":                 "Loading...",
-		"common.success":                 "Success",
-		"common.failed":                  "Operation failed",
-		"common.empty":                   "No data",
-		"common.unauthorized":            "Please sign in first",
+		KeyCommonAppName:                 "Job Scheduling Console",
+		KeyCommonLogin:                   "Sign in",
+		KeyCommonLogout:                  "Sign out",
+		KeyCommonSave:                    "Save",
+		KeyCommonCancel:                  "Cancel",
+		KeyCommonConfirm:                 "Confirm",
+		KeyCommonDelete:                  "Delete",
+		KeyCommonEdit:                    "Edit",
+		KeyCommonCreate:                  "Create",
+		KeyCommonSearch:                  "Search",
+		KeyCommonReset:                   "Reset",
+		KeyCommonRefresh:                 "Refresh",
+		KeyCommonBack:                    "Back",
+		KeyCommonSubmit:                  "Submit",
+		KeyCommonLoading:                 "Loading...",
+		KeyCommonSuccess:                 "Success",
+		KeyCommonFailed:                  "Operation failed",
+		KeyCommonEmpty:                   "No data",
+		KeyCommonUnauthorized:            "Please sign in first",
 		apperr.MessageKeyInvalidArgument: "Invalid request parameters",
 		apperr.MessageKeyUnauthorized:    "Unauthenticated or session expired",
 		apperr.MessageKeyForbidden:       "You do not have permission to perform this action",
