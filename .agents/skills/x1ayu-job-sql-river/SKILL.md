@@ -19,12 +19,12 @@ description: >-
    - 所有时间列必须使用 `TIMESTAMPTZ`，状态列使用显式 `CHECK` 约束。
    - 严禁手写 River 内部队列表，统一交由 `rivermigrate` 管理。
 
-2. **显式状态机 SQL（`internal/scheduler/`）**：
+2. **显式状态机 SQL（`internal/domain/scheduler/`）**：
    - **任务抢占**：使用 `WITH cte AS (SELECT id FROM job_runs WHERE ... ORDER BY next_run_at LIMIT $1 FOR UPDATE SKIP LOCKED) UPDATE job_runs SET status = 'DISPATCHING', attempt = attempt + 1, lease_until = ... FROM cte WHERE job_runs.id = cte.id RETURNING ...`。
    - **回调更新**：条件必须包含 `WHERE run_id = $1 AND project_id = $2 AND attempt = $3 AND status = 'ACCEPTED'`。若影响行数为 0，需查询当前记录以区分过期 `attempt`/已终态（幂等返回 `200`）与记录不存在（返回 `404`）。
    - **租约回收**：同时扫描 `DISPATCHING` 与 `ACCEPTED` 阶段中 `lease_until <= NOW()` 的记录；若 `attempt < max_retries`，按指数退避 + Jitter 转入 `RETRY_WAIT`，否则转入 `DEAD`，同时将超时对应的 `job_attempts.outcome` 标记为 `LEASE_EXPIRED`。
 
-3. **River 同事务入队（`internal/queue/`）**：
+3. **River 同事务入队（`internal/domain/queue/`）**：
    - 当事务将 `job_runs` 推进至 `DEAD` 或触发领域事件时，必须在**同一个 `pgx.Tx`** 中调用 `riverClient.InsertTx(ctx, tx, args, opts)`。
    - 在 River `JobArgs` 中完整透传 `trace_id`、`project_id`、`job_key`、`run_id`、`attempt`。
    - 严禁在关键状态事务提交之后再异步入队。
