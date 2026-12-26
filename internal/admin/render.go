@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
+	"strconv"
+	"time"
 
 	"github.com/lize-y/x1ayu_job/internal/auth"
 	"github.com/lize-y/x1ayu_job/web"
@@ -18,8 +21,13 @@ type Renderer struct {
 // NewRenderer 从内嵌模板文件系统解析所有管理台页面模板。
 func NewRenderer() (*Renderer, error) {
 	funcs := template.FuncMap{
-		"hasID":     hasID,
-		"hasRoleID": hasRoleID,
+		"hasID":           hasID,
+		"hasRoleID":       hasRoleID,
+		"pathEscape":      url.PathEscape,
+		"formatTime":      formatTime,
+		"formatTimePtr":   formatTimePtr,
+		"formatIntPtr":    formatIntPtr,
+		"formatStringPtr": formatStringPtr,
 	}
 
 	base, err := template.New("layout").Funcs(funcs).ParseFS(web.Templates, "templates/layout.html")
@@ -28,11 +36,15 @@ func NewRenderer() (*Renderer, error) {
 	}
 
 	files := map[string]string{
-		"login":     "login.html",
-		"dashboard": "dashboard.html",
-		"users":     "users.html",
-		"roles":     "roles.html",
-		"menus":     "menus.html",
+		"login":      "login.html",
+		"dashboard":  "dashboard.html",
+		"users":      "users.html",
+		"roles":      "roles.html",
+		"menus":      "menus.html",
+		"endpoints":  "endpoints.html",
+		"jobs":       "jobs.html",
+		"runs":       "runs.html",
+		"run_detail": "run_detail.html",
 	}
 
 	pages := make(map[string]*template.Template, len(files))
@@ -90,4 +102,32 @@ func hasRoleID(roles []auth.Role, id int64) bool {
 		}
 	}
 	return false
+}
+
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format("2006-01-02 15:04:05 UTC")
+}
+
+func formatTimePtr(t *time.Time) string {
+	if t == nil || t.IsZero() {
+		return "-"
+	}
+	return formatTime(*t)
+}
+
+func formatIntPtr(v *int) string {
+	if v == nil {
+		return "-"
+	}
+	return strconv.Itoa(*v)
+}
+
+func formatStringPtr(v *string) string {
+	if v == nil || *v == "" {
+		return "-"
+	}
+	return *v
 }

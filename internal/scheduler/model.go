@@ -123,6 +123,18 @@ type JobRun struct {
 	UpdatedAt         time.Time
 }
 
+// JobRunFilter 表示管理台查询执行记录的筛选条件。
+type JobRunFilter struct {
+	// ProjectID 为项目标识筛选条件，为空表示不过滤。
+	ProjectID string
+	// JobKey 为任务键筛选条件，为空表示不过滤。
+	JobKey string
+	// Status 为执行状态筛选条件，为空表示不过滤。
+	Status string
+	// Limit 为返回条数上限，默认 50、最大 200。
+	Limit int
+}
+
 // ClaimedRun 表示一次原子抢占成功的执行实例及本次投递租约时长。
 type ClaimedRun struct {
 	JobRun

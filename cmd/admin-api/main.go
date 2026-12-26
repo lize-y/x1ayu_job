@@ -1,4 +1,5 @@
-// admin-api 为 x1ayu_job 管理台入口，负责配置加载、依赖注入、数据库迁移、初始管理员创建与优雅停机。
+// admin-api 为 x1ayu_job 单进程多角色入口，负责配置加载、依赖注入、按需迁移、初始管理员创建、
+// 按 RUN_MODE 启动管理台与调度器后台循环，以及统一优雅停机。
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 	"github.com/lize-y/x1ayu_job/internal/config"
 	"github.com/lize-y/x1ayu_job/internal/db"
 	"github.com/lize-y/x1ayu_job/internal/observability"
+	"github.com/lize-y/x1ayu_job/internal/scheduler"
 	"github.com/lize-y/x1ayu_job/migrations"
 )
 
@@ -57,11 +59,11 @@ func run() error {
 		logger.InfoContext(ctx, "数据库迁移执行完成")
 	}
 
-	store := auth.NewStore(pool)
+	authStore := auth.NewStore(pool)
 	auditLogger := audit.New(pool)
 
 	if cfg.AdminInitPassword != "" {
-		created, initErr := store.EnsureInitialAdmin(ctx, cfg.AdminInitUser, cfg.AdminInitPassword)
+		created, initErr := authStore.EnsureInitialAdmin(ctx, cfg.AdminInitUser, cfg.AdminInitPassword)
 		if initErr != nil {
 			return initErr
 		}
@@ -73,53 +75,121 @@ func run() error {
 		logger.WarnContext(ctx, "未设置 ADMIN_INIT_PASSWORD，跳过初始管理员创建")
 	}
 
-	authSvc := auth.NewService(store, store, auditLogger, auth.SessionConfig{
-		TTL:          cfg.SessionTTL,
-		CookieSecure: cfg.CookieSecure,
-	})
-	userSvc := auth.NewUserService(store, auditLogger)
-	roleSvc := auth.NewRoleService(store, auditLogger)
-	menuSvc := auth.NewMenuService(store, auditLogger)
+	schedulerStore := scheduler.NewStore(pool)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
 
-	renderer, err := admin.NewRenderer()
-	if err != nil {
-		return err
-	}
-	handler := admin.NewHandler(authSvc, userSvc, roleSvc, menuSvc, renderer)
+	adminEnabled := cfg.RunMode == config.RunModeAll || cfg.RunMode == config.RunModeAdmin
+	schedulerEnabled := cfg.RunMode == config.RunModeAll || cfg.RunMode == config.RunModeScheduler
 
-	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           observability.TraceWithLogger(logger, handler.Routes()),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
+	var (
+		httpSrv    *http.Server
+		runnerDone chan struct{}
+	)
+	errCh := make(chan error, 2)
 
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- srv.ListenAndServe()
-	}()
+	if adminEnabled {
+		authSvc := auth.NewService(authStore, authStore, auditLogger, auth.SessionConfig{
+			TTL:          cfg.SessionTTL,
+			CookieSecure: cfg.CookieSecure,
+		})
+		userSvc := auth.NewUserService(authStore, auditLogger)
+		roleSvc := auth.NewRoleService(authStore, auditLogger)
+		menuSvc := auth.NewMenuService(authStore, auditLogger)
 
-	logger.InfoContext(ctx, "admin-api 启动", slog.String("http_addr", cfg.HTTPAddr))
-
-	select {
-	case serveErr := <-errCh:
-		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			return fmt.Errorf("admin-api: HTTP 服务异常退出: %w", serveErr)
+		renderer, renderErr := admin.NewRenderer()
+		if renderErr != nil {
+			return renderErr
 		}
-		return nil
+		handler := admin.NewHandler(authSvc, userSvc, roleSvc, menuSvc, schedulerStore, auditLogger, renderer)
+
+		httpSrv = &http.Server{
+			Addr:              cfg.HTTPAddr,
+			Handler:           observability.TraceWithLogger(logger, handler.Routes()),
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		}
+		go func() {
+			if serveErr := httpSrv.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("admin-api: HTTP 服务异常退出: %w", serveErr)
+			}
+		}()
+		logger.InfoContext(ctx, "管理台 HTTP 服务启动",
+			slog.String("run_mode", cfg.RunMode),
+			slog.String("http_addr", cfg.HTTPAddr),
+		)
+	}
+
+	if schedulerEnabled {
+		dispatcher, dispatchErr := scheduler.NewDispatcher(scheduler.DispatcherConfig{
+			Store:           schedulerStore,
+			Logger:          logger,
+			CallbackBaseURL: cfg.SchedulerCallbackBaseURL,
+		})
+		if dispatchErr != nil {
+			return dispatchErr
+		}
+		runner, runnerErr := scheduler.NewRunner(scheduler.RunnerConfig{
+			Store:          schedulerStore,
+			Dispatcher:     dispatcher,
+			PlanInterval:   cfg.SchedulerPlanInterval,
+			PollInterval:   cfg.SchedulerPollInterval,
+			PlanBatchSize:  cfg.SchedulerPlanBatchSize,
+			ClaimBatchSize: cfg.SchedulerClaimBatchSize,
+			Concurrency:    cfg.SchedulerConcurrency,
+			Logger:         logger,
+		})
+		if runnerErr != nil {
+			return runnerErr
+		}
+
+		runnerDone = make(chan struct{})
+		go func() {
+			defer close(runnerDone)
+			if runErr := runner.Run(runCtx); runErr != nil {
+				select {
+				case errCh <- fmt.Errorf("admin-api: 调度器后台循环异常退出: %w", runErr):
+				default:
+				}
+			}
+		}()
+		logger.InfoContext(ctx, "调度器后台循环启动",
+			slog.String("run_mode", cfg.RunMode),
+			slog.Duration("plan_interval", cfg.SchedulerPlanInterval),
+			slog.Duration("poll_interval", cfg.SchedulerPollInterval),
+			slog.Int("plan_batch_size", cfg.SchedulerPlanBatchSize),
+			slog.Int("claim_batch_size", cfg.SchedulerClaimBatchSize),
+			slog.Int("concurrency", cfg.SchedulerConcurrency),
+		)
+	}
+
+	var firstErr error
+	select {
 	case <-ctx.Done():
 		logger.InfoContext(ctx, "收到停机信号，开始优雅停机")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("admin-api: 优雅停机失败: %w", err)
-		}
-		if serveErr := <-errCh; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			return fmt.Errorf("admin-api: HTTP 服务关闭异常: %w", serveErr)
-		}
-		logger.InfoContext(ctx, "admin-api 已停止")
-		return nil
+	case firstErr = <-errCh:
+		logger.ErrorContext(ctx, "组件异常退出，开始停机", slog.String("error", firstErr.Error()))
 	}
+
+	cancelRun()
+
+	if httpSrv != nil {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownErr := httpSrv.Shutdown(shutdownCtx)
+		shutdownCancel()
+		if shutdownErr != nil && firstErr == nil {
+			firstErr = fmt.Errorf("admin-api: 优雅停机失败: %w", shutdownErr)
+		}
+	}
+	if runnerDone != nil {
+		<-runnerDone
+	}
+
+	if firstErr != nil {
+		return firstErr
+	}
+	logger.InfoContext(context.Background(), "x1ayu_job 已停止", slog.String("run_mode", cfg.RunMode))
+	return nil
 }

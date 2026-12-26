@@ -11,8 +11,20 @@ import (
 	"time"
 )
 
+// 运行模式常量，用于控制单进程内启动的角色。
+const (
+	// RunModeAll 同时启动管理台 HTTP 服务与调度器后台循环。
+	RunModeAll = "all"
+	// RunModeAdmin 仅启动管理台 HTTP 服务。
+	RunModeAdmin = "admin"
+	// RunModeScheduler 仅启动调度器后台循环。
+	RunModeScheduler = "scheduler"
+)
+
 // Config 表示 admin-api 进程运行所需的全部配置。
 type Config struct {
+	// RunMode 为进程运行模式，支持 all、admin、scheduler。
+	RunMode string
 	// HTTPAddr 为 HTTP 服务监听地址，例如 ":8080"。
 	HTTPAddr string
 	// DatabaseURL 为 PostgreSQL 连接串。
@@ -29,21 +41,46 @@ type Config struct {
 	AdminInitPassword string
 	// LogLevel 为结构化日志输出级别。
 	LogLevel slog.Level
+	// SchedulerPlanInterval 为调度器扫描到期 Cron 任务定义的间隔。
+	SchedulerPlanInterval time.Duration
+	// SchedulerPollInterval 为调度器轮询并抢占到期执行记录的间隔。
+	SchedulerPollInterval time.Duration
+	// SchedulerPlanBatchSize 为单次规划生成的执行记录上限。
+	SchedulerPlanBatchSize int
+	// SchedulerClaimBatchSize 为单次抢占的执行记录上限。
+	SchedulerClaimBatchSize int
+	// SchedulerConcurrency 为并发下发任务的有界并发池大小。
+	SchedulerConcurrency int
+	// SchedulerCallbackBaseURL 为异步任务回调入口前缀，为空时不支持异步回调。
+	SchedulerCallbackBaseURL string
 }
 
 // FromEnv 从环境变量读取配置并返回校验后的结果。
 func FromEnv() (Config, error) {
 	cfg := Config{
-		HTTPAddr:          envOrDefault("HTTP_ADDR", ":8080"),
-		DatabaseURL:       strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		SessionTTL:        24 * time.Hour,
-		AdminInitUser:     envOrDefault("ADMIN_INIT_USER", "admin"),
-		AdminInitPassword: os.Getenv("ADMIN_INIT_PASSWORD"),
-		LogLevel:          slog.LevelInfo,
+		RunMode:                 envOrDefault("RUN_MODE", RunModeAll),
+		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8080"),
+		DatabaseURL:             strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		SessionTTL:              24 * time.Hour,
+		AdminInitUser:           envOrDefault("ADMIN_INIT_USER", "admin"),
+		AdminInitPassword:       os.Getenv("ADMIN_INIT_PASSWORD"),
+		LogLevel:                slog.LevelInfo,
+		SchedulerPlanInterval:   time.Second,
+		SchedulerPollInterval:   500 * time.Millisecond,
+		SchedulerPlanBatchSize:  50,
+		SchedulerClaimBatchSize: 20,
+		SchedulerConcurrency:    8,
 	}
 
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("config: DATABASE_URL 不能为空")
+	}
+
+	cfg.RunMode = strings.ToLower(strings.TrimSpace(cfg.RunMode))
+	switch cfg.RunMode {
+	case RunModeAll, RunModeAdmin, RunModeScheduler:
+	default:
+		return Config{}, fmt.Errorf("config: 不支持的 RUN_MODE %q", cfg.RunMode)
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("SESSION_TTL")); raw != "" {
@@ -81,7 +118,71 @@ func FromEnv() (Config, error) {
 		cfg.LogLevel = level
 	}
 
+	if raw := strings.TrimSpace(os.Getenv("SCHEDULER_PLAN_INTERVAL")); raw != "" {
+		interval, err := parsePositiveDuration("SCHEDULER_PLAN_INTERVAL", raw)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.SchedulerPlanInterval = interval
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("SCHEDULER_POLL_INTERVAL")); raw != "" {
+		interval, err := parsePositiveDuration("SCHEDULER_POLL_INTERVAL", raw)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.SchedulerPollInterval = interval
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("SCHEDULER_PLAN_BATCH_SIZE")); raw != "" {
+		size, err := parsePositiveInt("SCHEDULER_PLAN_BATCH_SIZE", raw)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.SchedulerPlanBatchSize = size
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("SCHEDULER_CLAIM_BATCH_SIZE")); raw != "" {
+		size, err := parsePositiveInt("SCHEDULER_CLAIM_BATCH_SIZE", raw)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.SchedulerClaimBatchSize = size
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("SCHEDULER_CONCURRENCY")); raw != "" {
+		concurrency, err := parsePositiveInt("SCHEDULER_CONCURRENCY", raw)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.SchedulerConcurrency = concurrency
+	}
+
+	cfg.SchedulerCallbackBaseURL = strings.TrimSpace(os.Getenv("SCHEDULER_CALLBACK_BASE_URL"))
+
 	return cfg, nil
+}
+
+func parsePositiveDuration(key, raw string) (time.Duration, error) {
+	value, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("config: 解析 %s 失败: %w", key, err)
+	}
+	if value <= 0 {
+		return 0, fmt.Errorf("config: %s 必须大于 0", key)
+	}
+	return value, nil
+}
+
+func parsePositiveInt(key, raw string) (int, error) {
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("config: 解析 %s 失败: %w", key, err)
+	}
+	if value <= 0 {
+		return 0, fmt.Errorf("config: %s 必须大于 0", key)
+	}
+	return value, nil
 }
 
 func envOrDefault(key, fallback string) string {

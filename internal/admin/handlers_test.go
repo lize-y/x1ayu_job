@@ -226,7 +226,7 @@ func newTestRouter(t *testing.T, authSvc *fakeAuthAPI, userSvc *fakeUserAPI, rol
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
-	return NewHandler(authSvc, userSvc, roleSvc, menuSvc, renderer).Routes()
+	return NewHandler(authSvc, userSvc, roleSvc, menuSvc, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
 }
 
 func TestAdminRBACRoutes(t *testing.T) {
@@ -600,7 +600,7 @@ func TestAdminCreateUserWritesAuditLog(t *testing.T) {
 	}
 	router := observability.TraceWithLogger(
 		slog.New(slog.NewJSONHandler(io.Discard, nil)),
-		NewHandler(authSvc, userSvc, &fakeRoleAPI{}, &fakeMenuAPI{}, renderer).Routes(),
+		NewHandler(authSvc, userSvc, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes(),
 	)
 
 	form := url.Values{
@@ -662,7 +662,7 @@ func TestAdminMenuCreateHXFragment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
-	router := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, menuSvc, renderer).Routes()
+	router := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, menuSvc, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
 
 	form := url.Values{
 		"_csrf":      {"csrf-ok"},

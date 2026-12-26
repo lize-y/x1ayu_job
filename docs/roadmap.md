@@ -43,23 +43,23 @@
 1. **本地配置与数据库 Schema**
    - [x] 初始化 `go.mod` 与 `.env.example`（通过 `.env` 直连外部 PostgreSQL 16，不内置数据库编排）。
    - [x] 使用 **goose** 编写 `migrations/00001_init_rbac.sql`（用户、角色、菜单/按钮权限、会话、审计表及默认种子数据）。
-   - [ ] 使用 **goose** 编写调度核心表迁移（`project_endpoints`、`job_definitions`、`job_runs`、`job_attempts`；River 队列表由 `rivermigrate` 自动管理）。
+   - [x] 使用 **goose** 编写调度核心表迁移（`project_endpoints`、`job_definitions`、`job_runs`、`job_attempts`；River 队列表由 `rivermigrate` 自动管理）。
 2. **对外契约库、执行方 SDK 与 Mock 网关**
-   - [ ] 实现 `pkg/contract`（纯标准库：Header 常量、触发/回调 DTO、状态码分类函数、HMAC-SHA256 9 行 Canonical 签名与双 Key 验签）。
-   - [ ] 实现 `pkg/jobsdk`（纯标准库 + `pkg/contract`：执行方入站验签中间件、`200/202` 响应辅助与异步回调客户端）。
-   - [ ] 实现 `scripts/mock-gateway`（基于 `pkg/jobsdk`，支持模拟 `200` / `202` / `400` / `429` / `500` / 慢响应 / 超时）。
+   - [x] 实现 `pkg/contract`（纯标准库：Header 常量、触发/回调 DTO、状态码分类函数、HMAC-SHA256 9 行 Canonical 签名与双 Key 验签）。
+   - [x] 实现 `pkg/jobsdk`（纯标准库 + `pkg/contract`：执行方入站验签中间件、`200/202` 响应辅助与异步回调客户端）。
+   - [x] 实现 `scripts/mock-gateway`（基于 `pkg/jobsdk`，支持模拟 `200` / `202` / `400` / `429` / `500` / 慢响应 / 超时）。
 3. **状态机与 PostgreSQL 抢占内核**
-   - [ ] 设计并实现 `job_runs` 状态机流转规则。
-   - [ ] 实现基于 PostgreSQL `FOR UPDATE SKIP LOCKED` + `UPDATE ... RETURNING` 的批量抢占 SQL。
-   - [ ] 编写多 goroutine 并发抢占集成测试（确保同一 `run_id` 仅被抢占一次）。
+   - [x] 设计并实现 `job_runs` 状态机流转规则。
+   - [x] 实现基于 PostgreSQL `FOR UPDATE SKIP LOCKED` + `UPDATE ... RETURNING` 的批量抢占 SQL。
+   - [x] 编写多 goroutine 并发抢占集成测试（确保同一 `run_id` 仅被抢占一次）。
 4. **调度执行与最小 htmx 管理台**
-   - [ ] 实现 `cmd/scheduler`：Cron/手动生成 `job_runs` → 抢占 → HTTP 下发 → 写入 `job_attempts` → 推进状态（支持 `200` 成功与简单重试）。
-   - [ ] 实现 `cmd/admin-api` + `web/templates/`：接入点 CRUD、任务定义 CRUD、手动触发、任务执行记录实时查看（htmx 局部刷新 + RBAC 中间件）。
+   - [x] 实现单进程多角色入口 `cmd/admin-api`（`RUN_MODE=all|admin|scheduler`）：调度器后台 Runner 后台定时规划/抢占下发循环与优雅停机。
+   - [x] 实现 htmx 管理台 `web/templates/`：接入点管理、任务定义管理、手动触发、执行记录列表与投递明细（htmx 局部刷新 + RBAC 中间件 + 审计日志）。
 
 ### 验收标准（DoD）
-- 配置 `.env` 连接 PostgreSQL 16，启动 `mock-gateway` + `admin-api` + `scheduler`，通过 API/htmx 完成接入点注册、任务创建与定时/手动触发。
+- 配置 `.env` 连接 PostgreSQL 16，按 `RUN_MODE` 启动 `mock-gateway` 与 `admin-api`（`all` 同时跑管理台与调度器，或分别以 `admin`/`scheduler` 拆分），通过 API/htmx 完成接入点注册、任务创建与定时/手动触发。
 - `job_runs` 与 `job_attempts` 完整记录下发状态、耗时与响应摘要。
-- 启动 2 个 `scheduler` 并发扫描同一批到期任务，无重复下发（集成测试与实测均验证通过）。
+- 启动 2 个 `RUN_MODE=scheduler` 进程并发扫描同一批到期任务，无重复下发（集成测试与实测均验证通过）。
 
 ---
 

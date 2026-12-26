@@ -31,9 +31,8 @@ flowchart LR
 ```text
 x1ayu_job/
 ├── cmd/
-│   ├── scheduler/          # 调度内核：扫描、抢占、HTTP 下发、租约回收
 │   ├── worker/             # River 消费者：处理事务内入队的告警、死信补偿、下游事件
-│   └── admin-api/          # 管理台后端 + htmx 页面：RBAC、任务/接入点 CRUD、审计、重放、回调入口
+│   └── admin-api/          # 单进程多角色入口（RUN_MODE=all|admin|scheduler）：管理台 + 调度器后台循环
 ├── pkg/
 │   ├── contract/           # 对外复用网关契约：Header 常量、DTO、状态码分类、HMAC-SHA256 签密（仅标准库）
 │   └── jobsdk/             # 对外复用 Go 执行方 SDK：入站验签中间件、200/202 响应与异步回调客户端（仅标准库）
@@ -71,6 +70,38 @@ x1ayu_job/
   - [分阶段计划路线图](docs/roadmap.md)
   - [HTTP 网关触发与回调契约](docs/contract.md)
 - **硬门禁**：[.golangci.yml](.golangci.yml)、[.githooks/](.githooks/)、[.github/workflows/ci.yml](.github/workflows/ci.yml)
+
+## 单进程多角色运行（RUN_MODE）
+
+`cmd/admin-api` 同时承担进程入口与依赖装配，通过 `RUN_MODE` 控制单进程内启动的角色：
+
+| RUN_MODE | 启动内容 |
+| :--- | :--- |
+| `all`（默认） | 管理台 HTTP 服务 + 调度器后台 Runner（定时规划与抢占下发循环） |
+| `admin` | 仅启动管理台 HTTP 服务 |
+| `scheduler` | 仅启动调度器后台 Runner |
+
+调度器后台参数通过环境变量配置（模板见 [.env.example](.env.example)）：
+
+- `SCHEDULER_PLAN_INTERVAL`（默认 `1s`）：Cron 到期任务规划间隔。
+- `SCHEDULER_POLL_INTERVAL`（默认 `500ms`）：到期执行记录抢占轮询间隔。
+- `SCHEDULER_PLAN_BATCH_SIZE`（默认 `50`）：单次规划生成上限。
+- `SCHEDULER_CLAIM_BATCH_SIZE`（默认 `20`）：单次抢占上限。
+- `SCHEDULER_CONCURRENCY`（默认 `8`）：并发下发有界池大小。
+- `SCHEDULER_CALLBACK_BASE_URL`（默认空）：异步任务回调入口前缀，例如 `http://127.0.0.1:8080/api/v1/callbacks/runs`。
+
+本地启动示例：
+
+```bash
+# 同时启动管理台与调度器（默认 all）
+go run ./cmd/admin-api
+
+# 或拆分为不同进程角色
+RUN_MODE=admin go run ./cmd/admin-api
+RUN_MODE=scheduler go run ./cmd/admin-api
+```
+
+管理台页面入口：`/endpoints`（接入点管理）、`/jobs`（任务定义与手动触发）、`/runs`（执行记录与投递明细）。
 
 ## 本地门禁初始化
 

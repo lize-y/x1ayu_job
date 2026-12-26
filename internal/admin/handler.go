@@ -12,8 +12,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lize-y/x1ayu_job/internal/audit"
 	"github.com/lize-y/x1ayu_job/internal/auth"
 	"github.com/lize-y/x1ayu_job/internal/observability"
+	"github.com/lize-y/x1ayu_job/internal/scheduler"
 )
 
 // AuthAPI 为管理台处理器依赖的最小认证与权限服务接口。
@@ -47,6 +49,25 @@ type MenuAPI interface {
 	ListTree(ctx context.Context) ([]auth.Menu, error)
 }
 
+// SchedulerAPI 为管理台处理器依赖的最小调度存储接口。
+type SchedulerAPI interface {
+	CreateEndpoint(ctx context.Context, p scheduler.CreateEndpointParams) (scheduler.ProjectEndpoint, error)
+	ListEndpoints(ctx context.Context) ([]scheduler.ProjectEndpoint, error)
+	ToggleEndpointStatus(ctx context.Context, projectID string) (scheduler.ProjectEndpoint, error)
+	CreateJobDefinition(ctx context.Context, p scheduler.CreateJobDefinitionParams) (scheduler.JobDefinition, error)
+	ListJobDefinitions(ctx context.Context) ([]scheduler.JobDefinition, error)
+	ToggleJobDefinitionStatus(ctx context.Context, projectID, jobKey string) (scheduler.JobDefinition, error)
+	CreateManualRun(ctx context.Context, p scheduler.CreateManualRunParams) (scheduler.JobRun, error)
+	ListJobRuns(ctx context.Context, filter scheduler.JobRunFilter) ([]scheduler.JobRun, error)
+	GetJobRunByRunID(ctx context.Context, runID string) (scheduler.JobRun, error)
+	ListAttemptsByRunID(ctx context.Context, runID string) ([]scheduler.AttemptRecord, error)
+}
+
+// AuditAPI 为管理台处理器依赖的最小审计记录接口。
+type AuditAPI interface {
+	Record(ctx context.Context, entry audit.Entry) error
+}
+
 // BasePage 为所有管理台页面共享的视图数据。
 type BasePage struct {
 	Title       string
@@ -73,21 +94,25 @@ type DashboardPage struct {
 
 // Handler 聚合管理台路由处理器依赖。
 type Handler struct {
-	auth     AuthAPI
-	users    UserAPI
-	roles    RoleAPI
-	menus    MenuAPI
-	renderer *Renderer
+	auth      AuthAPI
+	users     UserAPI
+	roles     RoleAPI
+	menus     MenuAPI
+	scheduler SchedulerAPI
+	audit     AuditAPI
+	renderer  *Renderer
 }
 
 // NewHandler 创建管理台处理器。
-func NewHandler(authSvc AuthAPI, userSvc UserAPI, roleSvc RoleAPI, menuSvc MenuAPI, renderer *Renderer) *Handler {
+func NewHandler(authSvc AuthAPI, userSvc UserAPI, roleSvc RoleAPI, menuSvc MenuAPI, schedulerSvc SchedulerAPI, auditSvc AuditAPI, renderer *Renderer) *Handler {
 	return &Handler{
-		auth:     authSvc,
-		users:    userSvc,
-		roles:    roleSvc,
-		menus:    menuSvc,
-		renderer: renderer,
+		auth:      authSvc,
+		users:     userSvc,
+		roles:     roleSvc,
+		menus:     menuSvc,
+		scheduler: schedulerSvc,
+		audit:     auditSvc,
+		renderer:  renderer,
 	}
 }
 
@@ -127,6 +152,27 @@ func (h *Handler) Routes() http.Handler {
 	mux.Handle("POST /api/v1/roles/{id}/menus", writeGuard("role:write", h.handleAssignRoleMenus))
 	mux.Handle("GET /api/v1/menus", readGuard("menu:read", h.handleListMenus))
 	mux.Handle("POST /api/v1/menus", writeGuard("menu:write", h.handleCreateMenu))
+
+	mux.Handle("GET /endpoints", readGuard("endpoint:read", h.handleListEndpoints))
+	mux.Handle("POST /endpoints", writeGuard("endpoint:write", h.handleCreateEndpoint))
+	mux.Handle("POST /endpoints/{project_id}/toggle", writeGuard("endpoint:write", h.handleToggleEndpoint))
+	mux.Handle("GET /api/v1/endpoints", readGuard("endpoint:read", h.handleListEndpoints))
+	mux.Handle("POST /api/v1/endpoints", writeGuard("endpoint:write", h.handleCreateEndpoint))
+	mux.Handle("POST /api/v1/endpoints/{project_id}/toggle", writeGuard("endpoint:write", h.handleToggleEndpoint))
+
+	mux.Handle("GET /jobs", readGuard("job:read", h.handleListJobs))
+	mux.Handle("POST /jobs", writeGuard("job:write", h.handleCreateJob))
+	mux.Handle("POST /jobs/{project_id}/{job_key}/toggle", writeGuard("job:write", h.handleToggleJob))
+	mux.Handle("POST /jobs/{project_id}/{job_key}/trigger", writeGuard("job:trigger", h.handleTriggerJob))
+	mux.Handle("GET /api/v1/jobs", readGuard("job:read", h.handleListJobs))
+	mux.Handle("POST /api/v1/jobs", writeGuard("job:write", h.handleCreateJob))
+	mux.Handle("POST /api/v1/jobs/{project_id}/{job_key}/toggle", writeGuard("job:write", h.handleToggleJob))
+	mux.Handle("POST /api/v1/jobs/{project_id}/{job_key}/trigger", writeGuard("job:trigger", h.handleTriggerJob))
+
+	mux.Handle("GET /runs", readGuard("run:read", h.handleListRuns))
+	mux.Handle("GET /runs/{run_id}", readGuard("run:read", h.handleRunDetail))
+	mux.Handle("GET /api/v1/runs", readGuard("run:read", h.handleListRuns))
+	mux.Handle("GET /api/v1/runs/{run_id}", readGuard("run:read", h.handleRunDetail))
 
 	return mux
 }
@@ -339,13 +385,35 @@ func writeGenericError(w http.ResponseWriter, r *http.Request, status int) {
 
 func errorMessageFor(err error) (status int, message string) {
 	switch {
-	case errors.Is(err, auth.ErrConflict):
+	case errors.Is(err, auth.ErrConflict), errors.Is(err, scheduler.ErrDuplicate):
 		return http.StatusConflict, "记录已存在，请检查唯一字段"
-	case errors.Is(err, auth.ErrNotFound):
+	case errors.Is(err, auth.ErrNotFound), errors.Is(err, scheduler.ErrNotFound):
 		return http.StatusNotFound, "目标记录不存在"
+	case errors.Is(err, scheduler.ErrStateConflict):
+		return http.StatusConflict, "当前状态不允许执行该操作"
 	default:
 		return http.StatusBadRequest, "操作失败，请检查输入后重试"
 	}
+}
+
+func (h *Handler) recordAudit(ctx context.Context, r *http.Request, action, targetType, targetID string, detail map[string]any) error {
+	if h.audit == nil {
+		return errors.New("admin: 未配置审计记录器")
+	}
+	actor := h.actor(r)
+	traceID := actor.TraceID
+	if traceID == "" {
+		traceID = observability.TraceIDFromContext(ctx)
+	}
+	return h.audit.Record(ctx, audit.Entry{
+		ActorUserID:   actor.UserID,
+		ActorUsername: actor.Username,
+		Action:        action,
+		TargetType:    targetType,
+		TargetID:      targetID,
+		Detail:        detail,
+		TraceID:       traceID,
+	})
 }
 
 func parseIDs(values []string) ([]int64, error) {

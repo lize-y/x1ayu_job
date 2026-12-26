@@ -1,0 +1,56 @@
+{{define "content"}}
+<h1>执行记录明细</h1>
+<p><a href="/runs">← 返回执行记录</a></p>
+<section class="card">
+  <h2>执行汇总</h2>
+  {{$run := .Run}}
+  <table>
+    <tbody>
+      <tr><th>Run ID</th><td><code>{{$run.RunID}}</code></td></tr>
+      <tr><th>父 Run ID</th><td>{{formatStringPtr $run.ParentRunID}}</td></tr>
+      <tr><th>项目标识</th><td><code>{{$run.ProjectID}}</code></td></tr>
+      <tr><th>任务键</th><td><code>{{$run.JobKey}}</code></td></tr>
+      <tr><th>幂等键</th><td><code>{{$run.IdempotencyKey}}</code></td></tr>
+      <tr><th>状态</th><td>{{$run.Status}}</td></tr>
+      <tr><th>尝试次数</th><td>{{$run.Attempt}} / {{$run.MaxRetries}}</td></tr>
+      <tr><th>计划时间</th><td>{{formatTime $run.ScheduledAt}}</td></tr>
+      <tr><th>下次运行</th><td>{{formatTime $run.NextRunAt}}</td></tr>
+      <tr><th>租约到期</th><td>{{formatTimePtr $run.LeaseUntil}}</td></tr>
+      <tr><th>最近 HTTP 状态码</th><td>{{formatIntPtr $run.LastHTTPStatus}}</td></tr>
+      <tr><th>最近错误</th><td>{{if $run.LastError}}{{$run.LastError}}{{else}}-{{end}}</td></tr>
+      <tr><th>是否重放</th><td>{{if $run.IsReplay}}是{{else}}否{{end}}</td></tr>
+      <tr><th>Trace ID</th><td><code>{{$run.TraceID}}</code></td></tr>
+      <tr><th>完成时间</th><td>{{formatTimePtr $run.FinishedAt}}</td></tr>
+      <tr><th>创建时间</th><td>{{formatTime $run.CreatedAt}}</td></tr>
+      <tr><th>更新时间</th><td>{{formatTime $run.UpdatedAt}}</td></tr>
+    </tbody>
+  </table>
+</section>
+<section class="card">
+  <h2>投递明细</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Attempt</th><th>Outcome</th><th>HTTP 状态码</th><th>耗时(ms)</th>
+        <th>响应摘要</th><th>错误信息</th><th>投递时间</th><th>回调时间</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Attempts}}
+      <tr>
+        <td>{{.Attempt}}</td>
+        <td>{{.Outcome}}</td>
+        <td>{{.HTTPStatus}}</td>
+        <td>{{.DurationMS}}</td>
+        <td>{{if .ResponseSummary}}<code>{{.ResponseSummary}}</code>{{else}}<span class="muted">-</span>{{end}}</td>
+        <td>{{if .ErrorMessage}}{{.ErrorMessage}}{{else}}<span class="muted">-</span>{{end}}</td>
+        <td>{{formatTime .DispatchedAt}}</td>
+        <td>{{formatTimePtr .CallbackAt}}</td>
+      </tr>
+      {{else}}
+      <tr><td colspan="8" class="muted">暂无投递明细</td></tr>
+      {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}

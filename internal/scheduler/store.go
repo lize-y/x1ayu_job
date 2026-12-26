@@ -284,6 +284,31 @@ ORDER BY id
 	return endpoints, nil
 }
 
+// ToggleEndpointStatus 在 ACTIVE 与 DISABLED 之间切换接入点状态并返回更新后的记录。
+func (s *Store) ToggleEndpointStatus(ctx context.Context, projectID string) (ProjectEndpoint, error) {
+	if s == nil || s.pool == nil {
+		return ProjectEndpoint{}, errors.New("scheduler: 存储未初始化")
+	}
+	if strings.TrimSpace(projectID) == "" {
+		return ProjectEndpoint{}, errors.New("scheduler: 切换接入点状态缺少 project_id")
+	}
+	ep, err := scanEndpoint(s.pool.QueryRow(ctx, `
+UPDATE project_endpoints
+SET status = CASE WHEN status = 'ACTIVE' THEN 'DISABLED' ELSE 'ACTIVE' END,
+    updated_at = NOW()
+WHERE project_id = $1
+RETURNING id, project_id, name, base_url, active_key_id, active_secret,
+  secondary_key_id, secondary_secret, http_timeout_ms, status, created_at, updated_at
+`, projectID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ProjectEndpoint{}, fmt.Errorf("scheduler: 切换接入点状态失败: %w", ErrNotFound)
+		}
+		return ProjectEndpoint{}, fmt.Errorf("scheduler: 切换接入点状态失败: %w", err)
+	}
+	return ep, nil
+}
+
 // CreateJobDefinition 创建任务定义，Cron 任务未指定 next_trigger_at 时自动计算首次触发时间。
 func (s *Store) CreateJobDefinition(ctx context.Context, p CreateJobDefinitionParams) (JobDefinition, error) {
 	if s == nil || s.pool == nil {
@@ -427,6 +452,158 @@ ORDER BY id
 		return nil, fmt.Errorf("scheduler: 遍历任务定义失败: %w", err)
 	}
 	return defs, nil
+}
+
+// ToggleJobDefinitionStatus 在 ENABLED 与 DISABLED 之间切换任务定义状态并返回更新后的记录。
+// 当 Cron 任务从禁用恢复为启用时，会以当前时间为基准重新计算 next_trigger_at。
+func (s *Store) ToggleJobDefinitionStatus(ctx context.Context, projectID, jobKey string) (JobDefinition, error) {
+	if s == nil || s.pool == nil {
+		return JobDefinition{}, errors.New("scheduler: 存储未初始化")
+	}
+	if strings.TrimSpace(projectID) == "" || strings.TrimSpace(jobKey) == "" {
+		return JobDefinition{}, errors.New("scheduler: 切换任务定义状态缺少 project_id 或 job_key")
+	}
+	var updated JobDefinition
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		def, err := scanJobDefinition(tx.QueryRow(ctx, `
+SELECT id, project_id, job_key, name, target_path, http_method, schedule_type,
+  cron_expr, timezone, payload, max_retries, allow_async, dispatch_lease_ttl_sec,
+  accepted_lease_ttl_sec, status, next_trigger_at, created_at, updated_at
+FROM job_definitions
+WHERE project_id = $1 AND job_key = $2
+FOR UPDATE
+`, projectID, jobKey))
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("scheduler: 切换任务定义状态失败: %w", ErrNotFound)
+			}
+			return fmt.Errorf("scheduler: 查询任务定义失败: %w", err)
+		}
+
+		newStatus := JobStatusEnabled
+		if def.Status == JobStatusEnabled {
+			newStatus = JobStatusDisabled
+		}
+		nextTrigger := def.NextTriggerAt
+		if newStatus == JobStatusEnabled && def.ScheduleType == ScheduleTypeCron {
+			calculated, calcErr := NextCronOccurrence(def.CronExpr, def.Timezone, time.Now().UTC())
+			if calcErr != nil {
+				return fmt.Errorf("scheduler: 重新启用 Cron 任务时计算下次触发时间失败: %w", calcErr)
+			}
+			nextTrigger = &calculated
+		}
+
+		updated, err = scanJobDefinition(tx.QueryRow(ctx, `
+UPDATE job_definitions
+SET status = $2,
+    next_trigger_at = $3,
+    updated_at = NOW()
+WHERE id = $1
+RETURNING id, project_id, job_key, name, target_path, http_method, schedule_type,
+  cron_expr, timezone, payload, max_retries, allow_async, dispatch_lease_ttl_sec,
+  accepted_lease_ttl_sec, status, next_trigger_at, created_at, updated_at
+`, def.ID, newStatus, timePtrArg(nextTrigger)))
+		if err != nil {
+			return fmt.Errorf("scheduler: 切换任务定义状态失败: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return JobDefinition{}, err
+	}
+	return updated, nil
+}
+
+// ListJobRuns 按筛选条件倒序查询执行记录，limit 默认 50、上限 200。
+func (s *Store) ListJobRuns(ctx context.Context, filter JobRunFilter) ([]JobRun, error) {
+	if s == nil || s.pool == nil {
+		return nil, errors.New("scheduler: 存储未初始化")
+	}
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT id, run_id, parent_run_id, project_id, job_key, idempotency_key,
+  status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
+  callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
+  finished_at, created_at, updated_at
+FROM job_runs
+WHERE ($1::text = '' OR project_id = $1::text)
+  AND ($2::text = '' OR job_key = $2::text)
+  AND ($3::text = '' OR status = $3::text)
+ORDER BY id DESC
+LIMIT $4
+`, strings.TrimSpace(filter.ProjectID), strings.TrimSpace(filter.JobKey), strings.TrimSpace(filter.Status), limit)
+	if err != nil {
+		return nil, fmt.Errorf("scheduler: 查询执行记录列表失败: %w", err)
+	}
+	defer rows.Close()
+
+	runs := make([]JobRun, 0)
+	for rows.Next() {
+		run, scanErr := scanJobRun(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scheduler: 扫描执行记录失败: %w", scanErr)
+		}
+		runs = append(runs, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("scheduler: 遍历执行记录失败: %w", err)
+	}
+	return runs, nil
+}
+
+// GetJobRunByRunID 按 run_id 查询单条执行记录。
+func (s *Store) GetJobRunByRunID(ctx context.Context, runID string) (JobRun, error) {
+	return s.GetRunByRunID(ctx, runID)
+}
+
+// ListAttemptsByRunID 按 attempt 升序返回指定执行记录的全部投递明细。
+func (s *Store) ListAttemptsByRunID(ctx context.Context, runID string) ([]AttemptRecord, error) {
+	if s == nil || s.pool == nil {
+		return nil, errors.New("scheduler: 存储未初始化")
+	}
+	if strings.TrimSpace(runID) == "" {
+		return nil, errors.New("scheduler: 查询投递明细缺少 run_id")
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT run_id, attempt, outcome, http_status, duration_ms, response_summary,
+  error_message, dispatched_at, callback_at
+FROM job_attempts
+WHERE run_id = $1
+ORDER BY attempt ASC
+`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("scheduler: 查询投递明细失败: %w", err)
+	}
+	defer rows.Close()
+
+	attempts := make([]AttemptRecord, 0)
+	for rows.Next() {
+		var rec AttemptRecord
+		if scanErr := rows.Scan(
+			&rec.RunID,
+			&rec.Attempt,
+			&rec.Outcome,
+			&rec.HTTPStatus,
+			&rec.DurationMS,
+			&rec.ResponseSummary,
+			&rec.ErrorMessage,
+			&rec.DispatchedAt,
+			&rec.CallbackAt,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scheduler: 扫描投递明细失败: %w", scanErr)
+		}
+		attempts = append(attempts, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("scheduler: 遍历投递明细失败: %w", err)
+	}
+	return attempts, nil
 }
 
 // PlanDueJobs 扫描到期的 ENABLED Cron 任务定义并生成 PENDING 的 job_runs。
