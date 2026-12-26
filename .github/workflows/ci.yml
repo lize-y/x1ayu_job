@@ -1,0 +1,171 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repo-gates:
+    name: Repo & Config Gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check Conventional Commits (PR commits)
+        if: github.event_name == 'pull_request'
+        run: |
+          pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?(!)?: .{1,72}$'
+          while IFS= read -r msg; do
+            if [[ "${msg}" =~ ^(Merge|Revert)\  ]]; then
+              continue
+            fi
+            if [[ ! "${msg}" =~ ${pattern} ]]; then
+              echo "Invalid commit message: ${msg}" >&2
+              exit 1
+            fi
+          done < <(git log --format=%s "origin/${{ github.base_ref }}..HEAD")
+
+      - name: Verify required docs exist
+        run: |
+          for f in README.md AGENTS.md docs/style-guide.md docs/roadmap.md docs/contract.md .golangci.yml; do
+            test -s "${f}" || { echo "Missing or empty required file: ${f}" >&2; exit 1; }
+          done
+
+  lint:
+    name: Go Lint & Vet
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check if Go module exists
+        id: check_go
+        run: |
+          if [ -f go.mod ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Go
+        if: steps.check_go.outputs.exists == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check gofmt
+        if: steps.check_go.outputs.exists == 'true'
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "${unformatted}" ]; then
+            echo "Unformatted files:"
+            echo "${unformatted}"
+            exit 1
+          fi
+
+      - name: Run go vet
+        if: steps.check_go.outputs.exists == 'true'
+        run: go vet ./...
+
+      - name: Run golangci-lint
+        if: steps.check_go.outputs.exists == 'true'
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.13.0
+          args: --timeout=5m
+
+  test:
+    name: Unit & Integration Tests (PostgreSQL)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: x1ayu_job
+          POSTGRES_PASSWORD: x1ayu_job_test_password
+          POSTGRES_DB: x1ayu_job_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U x1ayu_job -d x1ayu_job_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check if Go module exists
+        id: check_go
+        run: |
+          if [ -f go.mod ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Go
+        if: steps.check_go.outputs.exists == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run tests with race detector
+        if: steps.check_go.outputs.exists == 'true'
+        env:
+          TEST_DATABASE_URL: postgres://x1ayu_job:x1ayu_job_test_password@localhost:5432/x1ayu_job_test?sslmode=disable
+        run: go test -race -count=1 -coverprofile=coverage.out ./...
+
+      - name: Upload coverage artifact
+        if: steps.check_go.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+
+  build:
+    name: Build Binaries
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check if Go module exists
+        id: check_go
+        run: |
+          if [ -f go.mod ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Go
+        if: steps.check_go.outputs.exists == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build all commands
+        if: steps.check_go.outputs.exists == 'true'
+        run: |
+          for target in cmd/scheduler cmd/worker cmd/admin-api scripts/mock-gateway; do
+            if ls "${target}"/*.go >/dev/null 2>&1; then
+              go build -o "bin/$(basename "${target}")" "./${target}"
+            fi
+          done

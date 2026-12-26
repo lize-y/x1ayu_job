@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+commit_msg_file="$1"
+first_line="$(head -n 1 "${commit_msg_file}")"
+
+# 放行 Git 自动生成的 Merge/Revert 提交
+if [[ "${first_line}" =~ ^(Merge|Revert)\  ]]; then
+  exit 0
+fi
+
+pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?(!)?: .{1,72}$'
+if [[ ! "${first_line}" =~ ${pattern} ]]; then
+  cat >&2 <<'EOF'
+[commit-msg] 错误：提交信息不符合 Conventional Commits 规范。
+
+期望格式：
+  <type>(<可选范围>): <简明说明>
+
+允许的 type：
+  feat | fix | docs | style | refactor | perf | test | build | ci | chore | revert
+
+示例：
+  docs(contract): 定义网关触发与回调契约头
+  feat(scheduler): 实现 job_runs 抢占 SQL
+  ci: 添加 golangci-lint 与 PostgreSQL 集成测试门禁
+EOF
+  exit 1
+fi

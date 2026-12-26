@@ -1,0 +1,36 @@
+# 编译产物与二进制文件
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# 测试与覆盖率产物
+*.test
+*.out
+coverage.html
+coverage.txt
+
+# Go 工作区文件
+go.work
+go.work.sum
+
+# 本地环境变量与密钥文件
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# IDE 与编辑器临时文件
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# 操作系统文件
+.DS_Store
+Thumbs.db

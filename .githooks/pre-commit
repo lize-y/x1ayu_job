@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1. 拦截误提交的敏感文件
+staged_files="$(git diff --cached --name-only --diff-filter=ACMR)"
+if [[ -z "${staged_files}" ]]; then
+  exit 0
+fi
+
+if echo "${staged_files}" | grep -E '(^|/)\.env($|\.)|\.(pem|key)$' >/dev/null 2>&1; then
+  echo "[pre-commit] 错误：禁止提交潜在敏感文件（.env / .pem / .key）。" >&2
+  exit 1
+fi
+
+# 2. 当暂存区存在 Go 文件时，执行格式化与静态检查
+staged_go_files="$(echo "${staged_files}" | grep '\.go$' || true)"
+if [[ -n "${staged_go_files}" ]]; then
+  unformatted="$(gofmt -l ${staged_go_files})"
+  if [[ -n "${unformatted}" ]]; then
+    echo "[pre-commit] 错误：检测到未格式化的 Go 文件，请先运行 'make fmt'：" >&2
+    echo "${unformatted}" >&2
+    exit 1
+  fi
+
+  if [[ -f go.mod ]]; then
+    go vet ./...
+    if command -v golangci-lint >/dev/null 2>&1; then
+      golangci-lint run --new-from-rev=HEAD ./...
+    else
+      echo "[pre-commit] 警告：未找到 golangci-lint，跳过静态检查。" >&2
+    fi
+  fi
+fi
