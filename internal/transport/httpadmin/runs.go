@@ -55,12 +55,25 @@ type RunFilter struct {
 	Status    string
 }
 
+// RunTabCounts 为执行记录状态 Tab 的计数汇总。
+type RunTabCounts struct {
+	All       int
+	RetryWait int
+	Accepted  int
+	Dead      int
+}
+
 // RunsPage 为执行记录列表页面视图数据。
 type RunsPage struct {
 	BasePage
-	Runs     []JobRunView
-	Filter   RunFilter
-	Statuses []string
+	Runs             []JobRunView
+	Filter           RunFilter
+	Statuses         []string
+	Endpoints        []EndpointView
+	Counts           RunTabCounts
+	SelectedRunID    string
+	SelectedRun      *JobRunView
+	SelectedAttempts []AttemptView
 }
 
 // RunDetailPage 为执行记录明细页面视图数据。
@@ -233,6 +246,29 @@ func (h *Handler) loadRunsPage(r *http.Request, filter scheduler.JobRunFilter, e
 	if h.scheduler == nil {
 		return RunsPage{}, fmt.Errorf("admin: 未配置调度存储")
 	}
+	// 状态 Tab 计数基于相同 project_id/job_key 条件、忽略 status 的宽查询统计。
+	countsFilter := scheduler.JobRunFilter{
+		ProjectID: filter.ProjectID,
+		JobKey:    filter.JobKey,
+		Limit:     200,
+	}
+	allRuns, err := h.scheduler.ListJobRuns(r.Context(), countsFilter)
+	if err != nil {
+		return RunsPage{}, fmt.Errorf("admin: 查询执行记录状态统计失败: %w", err)
+	}
+	var counts RunTabCounts
+	for i := range allRuns {
+		switch allRuns[i].Status {
+		case scheduler.RunStatusRetryWait:
+			counts.RetryWait++
+		case scheduler.RunStatusAccepted:
+			counts.Accepted++
+		case scheduler.RunStatusDead:
+			counts.Dead++
+		}
+	}
+	counts.All = len(allRuns)
+
 	runs, err := h.scheduler.ListJobRuns(r.Context(), filter)
 	if err != nil {
 		return RunsPage{}, fmt.Errorf("admin: 查询执行记录列表失败: %w", err)
@@ -241,16 +277,45 @@ func (h *Handler) loadRunsPage(r *http.Request, filter scheduler.JobRunFilter, e
 	for i := range runs {
 		views = append(views, toJobRunView(runs[i]))
 	}
-	return RunsPage{
-		BasePage: base,
-		Runs:     views,
+
+	endpoints, err := h.scheduler.ListEndpoints(r.Context())
+	if err != nil {
+		return RunsPage{}, fmt.Errorf("admin: 查询接入点列表失败: %w", err)
+	}
+	endpointViews := make([]EndpointView, 0, len(endpoints))
+	for i := range endpoints {
+		endpointViews = append(endpointViews, toEndpointView(endpoints[i]))
+	}
+
+	page := RunsPage{
+		BasePage:  base,
+		Runs:      views,
+		Endpoints: endpointViews,
+		Counts:    counts,
 		Filter: RunFilter{
 			ProjectID: filter.ProjectID,
 			JobKey:    filter.JobKey,
 			Status:    filter.Status,
 		},
 		Statuses: append([]string(nil), runStatuses...),
-	}, nil
+	}
+
+	// 选中第一条记录时加载其投递明细（job_attempts），支持行内/详情查看。
+	if len(views) > 0 {
+		selected := views[0]
+		attempts, attemptErr := h.scheduler.ListAttemptsByRunID(r.Context(), selected.RunID)
+		if attemptErr != nil {
+			return RunsPage{}, fmt.Errorf("admin: 查询投递明细失败: %w", attemptErr)
+		}
+		attemptViews := make([]AttemptView, 0, len(attempts))
+		for i := range attempts {
+			attemptViews = append(attemptViews, toAttemptView(attempts[i]))
+		}
+		page.SelectedRunID = selected.RunID
+		page.SelectedRun = &selected
+		page.SelectedAttempts = attemptViews
+	}
+	return page, nil
 }
 
 func (h *Handler) renderRunsPage(w http.ResponseWriter, r *http.Request, fragment string, status int, page RunsPage) {

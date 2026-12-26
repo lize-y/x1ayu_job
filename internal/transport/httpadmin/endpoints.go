@@ -23,6 +23,7 @@ type EndpointView struct {
 	SecondarySecretConfigured bool      `json:"secondary_credential_configured"`
 	HTTPTimeoutMS             int       `json:"http_timeout_ms"`
 	Status                    string    `json:"status"`
+	JobCount                  int       `json:"job_count"`
 	CreatedAt                 time.Time `json:"created_at"`
 	UpdatedAt                 time.Time `json:"updated_at"`
 }
@@ -199,9 +200,19 @@ func (h *Handler) loadEndpointsPage(r *http.Request, message, errorMessage strin
 	if err != nil {
 		return EndpointsPage{}, fmt.Errorf("admin: 查询接入点列表失败: %w", err)
 	}
+	defs, err := h.scheduler.ListJobDefinitions(r.Context())
+	if err != nil {
+		return EndpointsPage{}, fmt.Errorf("admin: 查询任务定义统计失败: %w", err)
+	}
+	jobCounts := make(map[string]int, len(endpoints))
+	for i := range defs {
+		jobCounts[defs[i].ProjectID]++
+	}
 	views := make([]EndpointView, 0, len(endpoints))
 	for i := range endpoints {
-		views = append(views, toEndpointView(endpoints[i]))
+		view := toEndpointView(endpoints[i])
+		view.JobCount = jobCounts[endpoints[i].ProjectID]
+		views = append(views, view)
 	}
 	return EndpointsPage{BasePage: base, Endpoints: views}, nil
 }

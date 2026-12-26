@@ -1,25 +1,35 @@
 {{define "content"}}
-<h1>角色管理</h1>
-{{if index .Permissions "role:write"}}
-<section class="card">
-  <h2>创建角色</h2>
-  <form hx-post="/roles" hx-target="#roles-table" hx-swap="outerHTML">
-    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-    <label>角色编码
-      <input type="text" name="code" required>
-    </label>
-    <label>角色名称
-      <input type="text" name="name" required>
-    </label>
-    <label>描述
-      <input type="text" name="description">
-    </label>
-    <div><button class="btn" type="submit">创建角色</button></div>
-  </form>
-</section>
+<div class="page-header">
+  <div class="page-header-title">
+    <h1 class="page-title">{{t .Locale "nav.roles"}}</h1>
+    <p class="page-subtitle">{{t .Locale "roles.subtitle"}}</p>
+  </div>
+  <div class="page-actions">
+    {{if hasPerm .Permissions "role:write"}}
+    <a class="btn" href="#role-create">{{t .Locale "roles.create"}}</a>
+    {{end}}
+  </div>
+</div>
+
+{{if hasPerm .Permissions "role:write"}}
+<details class="card" id="role-create" style="margin-bottom:16px;">
+  <summary class="card-header" style="cursor:pointer;list-style:none;">
+    <span class="card-title">{{t .Locale "roles.create"}}</span>
+    <span class="card-hint">{{t .Locale "roles.create_hint"}}</span>
+  </summary>
+  <div class="card-body">
+    <form class="form-grid" hx-post="/roles" hx-target="#roles-table" hx-swap="outerHTML">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <label class="field"><span class="field-label">{{t .Locale "roles.field.code"}}</span><input class="input" type="text" name="code" required></label>
+      <label class="field"><span class="field-label">{{t .Locale "roles.field.name"}}</span><input class="input" type="text" name="name" required></label>
+      <label class="field"><span class="field-label">{{t .Locale "roles.field.description"}}</span><input class="input" type="text" name="description"></label>
+      <div class="field" style="justify-content:flex-end;"><button class="btn" type="submit">{{t .Locale "roles.create"}}</button></div>
+    </form>
+  </div>
+</details>
 {{end}}
+
 <section class="card">
-  <h2>角色列表</h2>
   {{template "roles_table" .}}
 </section>
 {{end}}
@@ -27,40 +37,47 @@
 {{define "roles_table"}}
 <div id="roles-table">
   {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
-  {{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
-  <table>
-    <thead>
-      <tr><th>ID</th><th>编码</th><th>名称</th><th>描述</th><th>权限绑定</th></tr>
-    </thead>
-    <tbody>
-      {{range .Roles}}
-      <tr>
-        <td>{{.ID}}</td>
-        <td><code>{{.Code}}</code></td>
-        <td>{{.Name}}</td>
-        <td>{{.Description}}</td>
-        <td>
-          {{if index $.Permissions "role:write"}}
-          {{$role := .}}
-          <form class="inline-form" hx-post="/roles/{{.ID}}/menus" hx-target="#roles-table" hx-swap="outerHTML">
+  {{if .Message}}<div class="alert alert-success" role="status">{{.Message}}</div>{{end}}
+  <div class="card-header">
+    <span class="card-title">{{t .Locale "roles.list_title"}}（{{len .Roles}}）</span>
+    <span class="card-hint">{{t .Locale "roles.list_hint"}}</span>
+  </div>
+  {{range .Roles}}
+  <div class="entity-row">
+    <div>
+      <div class="entity-row-title">{{.Code}} · {{.Name}}</div>
+      <div class="entity-row-sub">{{if .Description}}{{.Description}}{{else}}-{{end}}</div>
+    </div>
+    <div class="entity-row-chip">
+      <span class="chip">{{len .MenuIDs}} {{t $.Locale "roles.permissions_unit"}}</span>
+    </div>
+    <div>
+      <span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span>
+    </div>
+    <div class="entity-row-actions">
+      {{if hasPerm $.Permissions "role:write"}}
+      {{$role := .}}
+      <details class="inline-details">
+        <summary class="btn btn-secondary">{{t $.Locale "roles.configure"}}</summary>
+        <div class="inline-details-body">
+          <form class="form-stack" hx-post="/roles/{{.ID}}/menus" hx-target="#roles-table" hx-swap="outerHTML">
             <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-            {{range $.Menus}}
-            <label class="inline">
-              <input type="checkbox" name="menu_ids" value="{{.ID}}" {{if hasID $role.MenuIDs .ID}}checked{{end}}>
-              {{.Name}}（{{.PermCode}}）
-            </label>
-            {{end}}
-            <button class="btn btn-small" type="submit">保存权限</button>
+            <div class="checkbox-grid">
+              {{range $.Menus}}
+              <label class="checkbox-item"><input type="checkbox" name="menu_ids" value="{{.ID}}"{{if hasID $role.MenuIDs .ID}} checked{{end}}>{{.Name}}（<code>{{.PermCode}}</code>）</label>
+              {{end}}
+            </div>
+            <div><button class="btn btn-small" type="submit">{{t $.Locale "common.save"}}</button></div>
           </form>
-          {{else}}
-          <span class="muted">已绑定 {{len .MenuIDs}} 项权限</span>
-          {{end}}
-        </td>
-      </tr>
+        </div>
+      </details>
       {{else}}
-      <tr><td colspan="5" class="muted">暂无角色</td></tr>
+      <span class="muted-sm">{{t $.Locale "roles.bound"}} {{len .MenuIDs}} {{t $.Locale "roles.permissions_unit"}}</span>
       {{end}}
-    </tbody>
-  </table>
+    </div>
+  </div>
+  {{else}}
+  <div class="table-empty">{{t $.Locale "roles.empty"}}</div>
+  {{end}}
 </div>
 {{end}}

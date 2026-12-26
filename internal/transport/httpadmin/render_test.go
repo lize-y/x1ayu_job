@@ -59,7 +59,7 @@ func TestRendererFullPageAndHXFragment(t *testing.T) {
 			"<!doctype html>",
 			`<meta name="csrf-token" content="csrf-test-token">`,
 			`href="/users"`,
-			"创建用户",
+			"新建用户",
 			`hx-post="/users"`,
 			`X-CSRF-Token`,
 			"htmx:configRequest",
@@ -81,7 +81,7 @@ func TestRendererFullPageAndHXFragment(t *testing.T) {
 			t.Fatalf("渲染无权限页面失败: %v", err)
 		}
 		body := rec.Body.String()
-		if strings.Contains(body, "创建用户") {
+		if strings.Contains(body, "新建用户") {
 			t.Fatal("无 user:write 权限时不应渲染创建用户表单")
 		}
 		if !strings.Contains(body, `href="/users"`) {
