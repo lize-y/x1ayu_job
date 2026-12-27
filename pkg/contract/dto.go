@@ -110,6 +110,31 @@ type CallbackRequest struct {
 	Retryable *bool `json:"retryable,omitempty"`
 }
 
+// HeartbeatRequest 表示异步任务执行期间向调度中心发起心跳续租的请求体。
+type HeartbeatRequest struct {
+	RunID           string `json:"run_id"`
+	ProjectID       string `json:"project_id"`
+	JobKey          string `json:"job_key,omitempty"`
+	Attempt         int    `json:"attempt"`
+	ExtendSeconds   int    `json:"extend_seconds,omitempty"`
+	ProgressMessage string `json:"progress_message,omitempty"`
+}
+
+// HeartbeatResponse 表示调度中心对心跳续租请求的标准响应体。
+type HeartbeatResponse struct {
+	Code       string    `json:"code"`
+	Message    string    `json:"message"`
+	LeaseUntil time.Time `json:"lease_until"`
+	// Result 表示续租处理结果（extended / ignored_stale），便于调用方区分。
+	Result string `json:"result,omitempty"`
+	// RunStatus 表示执行记录当前状态，仅在幂等忽略场景返回。
+	RunStatus string `json:"run_status,omitempty"`
+	// Attempt 表示心跳请求声明的尝试序号。
+	Attempt int `json:"attempt,omitempty"`
+	// CurrentAttempt 表示执行记录当前尝试序号，仅在旧 attempt 被忽略时返回。
+	CurrentAttempt int `json:"current_attempt,omitempty"`
+}
+
 // ErrorResponse 表示调度中心与 SDK 的标准错误响应体。
 type ErrorResponse struct {
 	Code    string `json:"code"`

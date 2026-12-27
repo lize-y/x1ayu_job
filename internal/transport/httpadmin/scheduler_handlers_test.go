@@ -77,6 +77,13 @@ type fakeSchedulerAPI struct {
 	createJobRes   scheduler.JobDefinition
 	createJobErr   error
 
+	updateJobCalls     int
+	updateJobInput     scheduler.UpdateJobDefinitionParams
+	updateJobProjectID string
+	updateJobKey       string
+	updateJobRes       scheduler.JobDefinition
+	updateJobErr       error
+
 	toggleJobCalls     int
 	toggleJobProjectID string
 	toggleJobKey       string
@@ -107,6 +114,11 @@ type fakeSchedulerAPI struct {
 	applyCallbackRes   scheduler.CallbackResult
 	applyCallbackErr   error
 
+	extendLeaseCalls int
+	extendLeaseInput scheduler.ExtendLeaseParams
+	extendLeaseRes   scheduler.ExtendLeaseResult
+	extendLeaseErr   error
+
 	replayDeadRunCalls int
 	replayDeadRunID    string
 	replayDeadRunRes   scheduler.JobRun
@@ -136,6 +148,29 @@ func (f *fakeSchedulerAPI) ApplyCallback(_ context.Context, p scheduler.Callback
 		JobKey:    "close-order",
 		Attempt:   p.Attempt,
 		RunStatus: scheduler.RunStatusSucceeded,
+	}, nil
+}
+
+func (f *fakeSchedulerAPI) ExtendAcceptedLease(_ context.Context, p scheduler.ExtendLeaseParams) (scheduler.ExtendLeaseResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.extendLeaseCalls++
+	f.extendLeaseInput = p
+	if f.extendLeaseErr != nil {
+		return scheduler.ExtendLeaseResult{}, f.extendLeaseErr
+	}
+	if f.extendLeaseRes.Outcome != "" {
+		return f.extendLeaseRes, nil
+	}
+	leaseUntil := time.Date(2026, 12, 26, 7, 0, 0, 0, time.UTC)
+	return scheduler.ExtendLeaseResult{
+		Outcome:    scheduler.LeaseExtendResultExtended,
+		RunID:      p.RunID,
+		ProjectID:  p.ProjectID,
+		JobKey:     "close-order",
+		Attempt:    p.Attempt,
+		RunStatus:  scheduler.RunStatusAccepted,
+		LeaseUntil: &leaseUntil,
 	}, nil
 }
 
@@ -188,6 +223,16 @@ func (f *fakeSchedulerAPI) CreateJobDefinition(_ context.Context, p scheduler.Cr
 	f.createJobCalls++
 	f.createJobInput = p
 	return f.createJobRes, f.createJobErr
+}
+
+func (f *fakeSchedulerAPI) UpdateJobDefinition(_ context.Context, p scheduler.UpdateJobDefinitionParams) (scheduler.JobDefinition, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updateJobCalls++
+	f.updateJobInput = p
+	f.updateJobProjectID = p.ProjectID
+	f.updateJobKey = p.JobKey
+	return f.updateJobRes, f.updateJobErr
 }
 
 func (f *fakeSchedulerAPI) ListJobDefinitions(_ context.Context) ([]scheduler.JobDefinition, error) {
@@ -1606,6 +1651,181 @@ func TestRunReplayHandlersAndTemplates(t *testing.T) {
 		body := rec.Body.String()
 		if !strings.Contains(body, "重放成功，新 Run ID：run-new-notice") {
 			t.Fatalf("页内重放提示缺少新 run_id: %s", body)
+		}
+	})
+}
+
+func TestJobsAcceptedExpirePolicyFormAndAPI(t *testing.T) {
+	t.Parallel()
+
+	t.Run("页面渲染回调超时策略选项与编辑弹窗", func(t *testing.T) {
+		t.Parallel()
+
+		schedulerSvc := &fakeSchedulerAPI{
+			endpoints: []scheduler.ProjectEndpoint{{ID: 1, ProjectID: "order-center", Name: "订单中心", BaseURL: "https://gw.order.internal", ActiveKeyID: "k_order", HTTPTimeoutMS: 5000, Status: scheduler.EndpointStatusActive}},
+			jobs: []scheduler.JobDefinition{{
+				ID:                   1,
+				ProjectID:            "order-center",
+				JobKey:               "close-order",
+				Name:                 "关闭超时订单",
+				TargetPath:           "/jobs/close-order",
+				HTTPMethod:           scheduler.HTTPMethodPost,
+				ScheduleType:         scheduler.ScheduleTypeManual,
+				MaxRetries:           3,
+				DispatchLeaseTTLSec:  60,
+				AcceptedLeaseTTLSec:  300,
+				AcceptedExpirePolicy: scheduler.AcceptedExpirePolicyRetry,
+				Status:               scheduler.JobStatusEnabled,
+			}},
+		}
+		authSvc := schedulerSessionAuth(map[string]bool{perm.JobRead: true, perm.JobWrite: true})
+		router, _ := newSchedulerTestRouter(t, authSvc, schedulerSvc)
+
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/jobs?project_id=order-center", http.NoBody)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("状态码 = %d，期望 200，响应体=%s", rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		for _, want := range []string{
+			`回调超时策略`,
+			`name="accepted_expire_policy"`,
+			`转入死信并告警（推荐）`,
+			`自动重试`,
+			`id="job-edit-order-center-close-order"`,
+			`hx-post="/jobs/order-center/close-order"`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("任务定义页面缺少 %q", want)
+			}
+		}
+	})
+
+	t.Run("API 创建任务定义透传 accepted_expire_policy", func(t *testing.T) {
+		t.Parallel()
+
+		schedulerSvc := &fakeSchedulerAPI{
+			createJobRes: scheduler.JobDefinition{
+				ID:                   4,
+				ProjectID:            "order-center",
+				JobKey:               "retry-order",
+				Name:                 "重试订单",
+				TargetPath:           "/jobs/retry-order",
+				HTTPMethod:           scheduler.HTTPMethodPost,
+				ScheduleType:         scheduler.ScheduleTypeManual,
+				MaxRetries:           2,
+				AcceptedExpirePolicy: scheduler.AcceptedExpirePolicyRetry,
+				Status:               scheduler.JobStatusEnabled,
+			},
+		}
+		authSvc := schedulerSessionAuth(map[string]bool{perm.JobRead: true, perm.JobWrite: true})
+		router, auditSvc := newSchedulerTestRouter(t, authSvc, schedulerSvc)
+
+		requestBody := `{"project_id":"order-center","job_key":"retry-order","name":"重试订单","target_path":"/jobs/retry-order","schedule_type":"MANUAL","accepted_expire_policy":"RETRY"}`
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/jobs", strings.NewReader(requestBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("状态码 = %d，期望 201，响应体=%s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"accepted_expire_policy":"RETRY"`) {
+			t.Fatalf("响应体缺少 accepted_expire_policy: %s", rec.Body.String())
+		}
+		if schedulerSvc.createJobInput.AcceptedExpirePolicy != scheduler.AcceptedExpirePolicyRetry {
+			t.Fatalf("创建任务入参 accepted_expire_policy = %q，期望 RETRY", schedulerSvc.createJobInput.AcceptedExpirePolicy)
+		}
+		entries := auditSvc.snapshot()
+		if len(entries) != 1 || entries[0].Detail["accepted_expire_policy"] != scheduler.AcceptedExpirePolicyRetry {
+			t.Fatalf("审计详情缺少 accepted_expire_policy: %+v", entries)
+		}
+	})
+
+	t.Run("HX 表单创建任务定义透传 accepted_expire_policy", func(t *testing.T) {
+		t.Parallel()
+
+		schedulerSvc := &fakeSchedulerAPI{
+			createJobRes: scheduler.JobDefinition{
+				ID:                   5,
+				ProjectID:            "order-center",
+				JobKey:               "form-order",
+				Name:                 "表单订单",
+				TargetPath:           "/jobs/form-order",
+				HTTPMethod:           scheduler.HTTPMethodPost,
+				ScheduleType:         scheduler.ScheduleTypeManual,
+				AcceptedExpirePolicy: scheduler.AcceptedExpirePolicyDead,
+				Status:               scheduler.JobStatusEnabled,
+			},
+		}
+		authSvc := schedulerSessionAuth(map[string]bool{perm.JobRead: true, perm.JobWrite: true})
+		router, _ := newSchedulerTestRouter(t, authSvc, schedulerSvc)
+
+		form := url.Values{
+			"_csrf":                  {"csrf-ok"},
+			"project_id":             {"order-center"},
+			"job_key":                {"form-order"},
+			"name":                   {"表单订单"},
+			"target_path":            {"/jobs/form-order"},
+			"schedule_type":          {"MANUAL"},
+			"accepted_expire_policy": {"DEAD"},
+		}
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/jobs", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("HX-Request", "true")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("状态码 = %d，期望 200，响应体=%s", rec.Code, rec.Body.String())
+		}
+		if schedulerSvc.createJobInput.AcceptedExpirePolicy != scheduler.AcceptedExpirePolicyDead {
+			t.Fatalf("表单创建 accepted_expire_policy = %q，期望 DEAD", schedulerSvc.createJobInput.AcceptedExpirePolicy)
+		}
+	})
+
+	t.Run("API 更新任务定义修改回调超时策略并写入审计", func(t *testing.T) {
+		t.Parallel()
+
+		schedulerSvc := &fakeSchedulerAPI{
+			updateJobRes: scheduler.JobDefinition{
+				ID:                   6,
+				ProjectID:            "order-center",
+				JobKey:               "close-order",
+				Name:                 "关闭超时订单",
+				TargetPath:           "/jobs/close-order",
+				HTTPMethod:           scheduler.HTTPMethodPost,
+				ScheduleType:         scheduler.ScheduleTypeManual,
+				AcceptedExpirePolicy: scheduler.AcceptedExpirePolicyDead,
+				Status:               scheduler.JobStatusEnabled,
+			},
+		}
+		authSvc := schedulerSessionAuth(map[string]bool{perm.JobRead: true, perm.JobWrite: true})
+		router, auditSvc := newSchedulerTestRouter(t, authSvc, schedulerSvc)
+
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/jobs/order-center/close-order",
+			strings.NewReader(`{"accepted_expire_policy":"DEAD"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("状态码 = %d，期望 200，响应体=%s", rec.Code, rec.Body.String())
+		}
+		if schedulerSvc.updateJobCalls != 1 || schedulerSvc.updateJobProjectID != "order-center" || schedulerSvc.updateJobKey != "close-order" {
+			t.Fatalf("更新任务入参异常: calls=%d project=%q key=%q",
+				schedulerSvc.updateJobCalls, schedulerSvc.updateJobProjectID, schedulerSvc.updateJobKey)
+		}
+		if schedulerSvc.updateJobInput.AcceptedExpirePolicy != scheduler.AcceptedExpirePolicyDead {
+			t.Fatalf("更新任务 accepted_expire_policy = %q，期望 DEAD", schedulerSvc.updateJobInput.AcceptedExpirePolicy)
+		}
+		entries := auditSvc.snapshot()
+		if len(entries) != 1 || entries[0].Action != "job.update" || entries[0].Detail["accepted_expire_policy"] != scheduler.AcceptedExpirePolicyDead {
+			t.Fatalf("更新任务审计记录异常: %+v", entries)
 		}
 	})
 }

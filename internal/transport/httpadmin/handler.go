@@ -59,6 +59,7 @@ type SchedulerAPI interface {
 	RotateEndpointKey(ctx context.Context, projectID, newKeyID, newSecret string) (scheduler.ProjectEndpoint, error)
 	ClearEndpointSecondaryKey(ctx context.Context, projectID string) (scheduler.ProjectEndpoint, error)
 	CreateJobDefinition(ctx context.Context, p scheduler.CreateJobDefinitionParams) (scheduler.JobDefinition, error)
+	UpdateJobDefinition(ctx context.Context, p scheduler.UpdateJobDefinitionParams) (scheduler.JobDefinition, error)
 	ListJobDefinitions(ctx context.Context) ([]scheduler.JobDefinition, error)
 	ToggleJobDefinitionStatus(ctx context.Context, projectID, jobKey string) (scheduler.JobDefinition, error)
 	CreateManualRun(ctx context.Context, p scheduler.CreateManualRunParams) (scheduler.JobRun, error)
@@ -66,6 +67,7 @@ type SchedulerAPI interface {
 	GetJobRunByRunID(ctx context.Context, runID string) (scheduler.JobRun, error)
 	ListAttemptsByRunID(ctx context.Context, runID string) ([]scheduler.AttemptRecord, error)
 	ApplyCallback(ctx context.Context, p scheduler.CallbackParams) (scheduler.CallbackResult, error)
+	ExtendAcceptedLease(ctx context.Context, p scheduler.ExtendLeaseParams) (scheduler.ExtendLeaseResult, error)
 	ReplayDeadRun(ctx context.Context, runID string) (scheduler.JobRun, error)
 	ReplayDeadRunsBatch(ctx context.Context, runIDs []string) (scheduler.BatchReplayResult, error)
 }
@@ -249,10 +251,12 @@ func (h *Handler) Routes() http.Handler {
 
 	mux.Handle("GET /jobs", readGuard(perm.JobRead, h.handleListJobs))
 	mux.Handle("POST /jobs", writeGuard(perm.JobWrite, h.handleCreateJob))
+	mux.Handle("POST /jobs/{project_id}/{job_key}", writeGuard(perm.JobWrite, h.handleUpdateJob))
 	mux.Handle("POST /jobs/{project_id}/{job_key}/toggle", writeGuard(perm.JobWrite, h.handleToggleJob))
 	mux.Handle("POST /jobs/{project_id}/{job_key}/trigger", writeGuard(perm.JobTrigger, h.handleTriggerJob))
 	mux.Handle("GET /api/v1/jobs", readGuard(perm.JobRead, h.handleListJobs))
 	mux.Handle("POST /api/v1/jobs", writeGuard(perm.JobWrite, h.handleCreateJob))
+	mux.Handle("POST /api/v1/jobs/{project_id}/{job_key}", writeGuard(perm.JobWrite, h.handleUpdateJob))
 	mux.Handle("POST /api/v1/jobs/{project_id}/{job_key}/toggle", writeGuard(perm.JobWrite, h.handleToggleJob))
 	mux.Handle("POST /api/v1/jobs/{project_id}/{job_key}/trigger", writeGuard(perm.JobTrigger, h.handleTriggerJob))
 
@@ -271,6 +275,8 @@ func (h *Handler) Routes() http.Handler {
 
 	// 异步回调入口面向下游业务网关，独立通过 Callback Token 鉴权，不经过管理台 Session 与 CSRF 中间件。
 	mux.HandleFunc("POST /api/v1/callbacks/runs/{run_id}", h.handleRunCallback)
+	// 异步任务心跳续租入口，与回调入口共用 X-Project-ID + X-Callback-Token 鉴权，不经过 Session 与 CSRF。
+	mux.HandleFunc("POST /api/v1/callbacks/runs/{run_id}/heartbeat", h.handleRunHeartbeat)
 
 	// 审计与告警：审计列表走 action 精确匹配 + 关键词模糊查询；告警页面兼容 alert:* 与 system:manage 权限。
 	mux.Handle("GET /audit", readGuard(perm.AuditRead, h.handleListAudit))

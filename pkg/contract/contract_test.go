@@ -3,6 +3,7 @@ package contract
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -343,5 +344,59 @@ func TestKeyLookupFunc(t *testing.T) {
 	}
 	if _, ok := lookup.LookupSecret("p", "other"); ok {
 		t.Fatalf("未命中时应返回 false")
+	}
+}
+
+func TestHeartbeatDTOJSONContract(t *testing.T) {
+	t.Parallel()
+
+	req := HeartbeatRequest{
+		RunID:           "run-0001",
+		ProjectID:       "order-center",
+		JobKey:          "close-order",
+		Attempt:         2,
+		ExtendSeconds:   120,
+		ProgressMessage: "processed 50%",
+	}
+	reqBody, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("序列化 HeartbeatRequest 失败: %v", err)
+	}
+	var decodedReq map[string]any
+	if unmarshalErr := json.Unmarshal(reqBody, &decodedReq); unmarshalErr != nil {
+		t.Fatalf("反序列化 HeartbeatRequest 失败: %v", unmarshalErr)
+	}
+	for _, field := range []string{"run_id", "project_id", "job_key", "attempt", "extend_seconds", "progress_message"} {
+		if _, ok := decodedReq[field]; !ok {
+			t.Fatalf("HeartbeatRequest JSON 缺少字段 %q: %s", field, string(reqBody))
+		}
+	}
+
+	leaseUntil := time.Date(2026, 12, 26, 6, 35, 0, 0, time.UTC)
+	resp := HeartbeatResponse{
+		Code:       ResponseCodeOK,
+		Message:    "heartbeat processed",
+		LeaseUntil: leaseUntil,
+		Result:     "extended",
+		RunStatus:  "ACCEPTED",
+		Attempt:    2,
+	}
+	respBody, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("序列化 HeartbeatResponse 失败: %v", err)
+	}
+	var decodedResp struct {
+		Code       string    `json:"code"`
+		Message    string    `json:"message"`
+		LeaseUntil time.Time `json:"lease_until"`
+		Result     string    `json:"result"`
+		RunStatus  string    `json:"run_status"`
+	}
+	if unmarshalErr := json.Unmarshal(respBody, &decodedResp); unmarshalErr != nil {
+		t.Fatalf("反序列化 HeartbeatResponse 失败: %v", unmarshalErr)
+	}
+	if decodedResp.Code != ResponseCodeOK || decodedResp.Message != "heartbeat processed" ||
+		!decodedResp.LeaseUntil.Equal(leaseUntil) || decodedResp.Result != "extended" || decodedResp.RunStatus != "ACCEPTED" {
+		t.Fatalf("HeartbeatResponse JSON 往返异常: %+v", decodedResp)
 	}
 }

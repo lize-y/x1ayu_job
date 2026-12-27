@@ -217,7 +217,8 @@ func TestAlertEnqueueOnReclaimDeadAndLeaseExpired(t *testing.T) {
 		scheduler.HashCallbackToken("retry-token"), time.Minute); err != nil {
 		t.Fatalf("推进 ACCEPTED 失败: %v", err)
 	}
-	if _, err := fixture.pool.Exec(ctx, `UPDATE job_runs SET lease_until = NOW() - INTERVAL '1 second' WHERE run_id = $1`, retryRun.RunID); err != nil {
+	// 显式配置 RETRY 策略，验证 ACCEPTED 租约过期退回 RETRY_WAIT 时事件类型为 LEASE_EXPIRED。
+	if _, err := fixture.pool.Exec(ctx, `UPDATE job_runs SET accepted_expire_policy = 'RETRY', lease_until = NOW() - INTERVAL '1 second' WHERE run_id = $1`, retryRun.RunID); err != nil {
 		t.Fatalf("模拟租约过期失败: %v", err)
 	}
 	deadRun := fixture.createClaimedRun(t, "reclaim-lease-dead", true, 1)
