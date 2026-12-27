@@ -11,7 +11,7 @@
 - **幂等性要求**：调度器提供 **At-Least-Once（至少一次）** 投递语义；业务网关必须基于 `X-Idempotency-Key`（或 `X-Run-ID`）实现业务幂等。
 - **超时预算约束**：
   - 调度器单次触发 HTTP 超时（`http_timeout`）必须严格小于 `DISPATCHING` 阶段租约时长（`dispatch_lease_ttl`），默认建议：`http_timeout <= 0.5 * dispatch_lease_ttl`。
-  - `202` 异步任务受任务定义的 `accepted_lease_ttl` 约束，超时未回调由调度器回收并按策略重试或转入 `DEAD`。
+  - `202` 异步任务受任务定义的 `accepted_lease_ttl` 约束，超时未回调由调度器回收并按 `accepted_expire_policy` 策略（默认 `DEAD`，可选 `RETRY`）处理；执行期间可通过心跳续租接口延长租约。
 
 ---
 
@@ -146,6 +146,59 @@
 - `status` 仅允许枚举值：
   - `SUCCEEDED`：业务执行成功，推进 `job_runs` 至 `SUCCEEDED`。
   - `FAILED`：业务执行失败；可附加布尔字段 `"retryable": true|false`（默认 `true`），决定按退避重试还是直接转入 `DEAD`。
+
+### 5. 回调超时策略（`accepted_expire_policy`）
+
+任务定义可通过 `accepted_expire_policy` 配置 `202` 异步受理租约超时后的处理方式，创建执行实例时快照到 `job_runs`，修改定义不影响在途实例：
+
+| 取值 | 说明 |
+| :--- | :--- |
+| `DEAD`（默认） | `ACCEPTED` 租约到期仍未收到回调时，无论 `attempt` 是否小于 `max_retries` 直接转入 `DEAD`，写入 `job_attempts.outcome = LEASE_EXPIRED`，并在同一事务内入队告警；绝不自动起新 `attempt`，避免异步长任务被重复触发。 |
+| `RETRY` | 仅当 `attempt < max_retries` 时按退避策略退回 `RETRY_WAIT`，否则转入 `DEAD`。 |
+
+> 说明：`DISPATCHING` 阶段租约过期（调度器崩溃或下发超时）不受该策略影响，仍按 `attempt < max_retries` 自动重试或进入 `DEAD`。
+
+### 6. 心跳续租（Heartbeat）
+
+对预计耗时可能超过 `accepted_lease_ttl` 的异步任务，业务网关可在任务执行期间周期性调用心跳接口延长 `ACCEPTED` 租约，避免误判超时。
+
+- **端点**：`POST /api/v1/callbacks/runs/{run_id}/heartbeat`
+- **鉴权与请求头**：与回调端点一致，需携带 `X-Project-ID` 与 `X-Callback-Token`；不经过管理台 Session/CSRF。
+- **请求体（JSON）**：
+
+```json
+{
+  "run_id": "01JFV8K9X2Q7M3N4P5R6S7T8U9",
+  "project_id": "order-center",
+  "job_key": "close-unpaid-orders",
+  "attempt": 1,
+  "extend_seconds": 120,
+  "progress_message": "processed 50%"
+}
+```
+
+  - `run_id` 必须与路径一致；`attempt` 必须与当前 `job_runs.attempt` 一致；`project_id` 若填写必须与 `X-Project-ID` 一致。
+  - `extend_seconds`：续租步长，`<= 0` 时使用任务定义的 `accepted_lease_ttl`；`> 0` 时钳制在 `[1, accepted_lease_ttl]`。
+  - `progress_message`：可选，写入 `job_runs.last_error` 作为最近进度（不超过 1 KiB）。
+  - **总存活时长保护**：自 `accepted_at` 起累计存活时长（含本次续租步长）不得超过 `max(accepted_lease_ttl * 6, 3600s)`，超限返回 `409 CONFLICT`，防止僵尸任务无限续命。
+
+- **成功响应（`200 OK`）**：
+
+```json
+{
+  "code": "OK",
+  "message": "heartbeat processed",
+  "lease_until": "2026-12-26T06:35:00Z",
+  "result": "extended",
+  "run_status": "ACCEPTED",
+  "attempt": 1
+}
+```
+
+- **幂等与防乱序**：若 `job_runs` 已处于终态（`SUCCEEDED` / `DEAD` / `CANCELED`）或心跳来自旧 `attempt`（`attempt < 当前 attempt`），返回 `200 OK` 且 `result = "ignored_stale"`（附 `run_status` 与 `current_attempt`），**严禁回退或修改当前状态**。
+- **错误响应**：`400 INVALID_ARGUMENT`（请求体/参数非法）、`401 UNAUTHORIZED`（Callback Token 无效）、`403 FORBIDDEN`（项目归属不匹配）、`404 NOT_FOUND`（`run_id` 不存在）、`409 CONFLICT`（超过总存活时长上限或 `attempt` 超前于当前记录）。
+
+> 说明：`pkg/jobsdk` 提供 `CallbackClient.ExtendLease(ctx, callbackURL, projectID, callbackToken, req)`，支持传入原 `X-Callback-URL`（自动拼接 `/heartbeat`）或直接传入心跳 URL。
 
 ### 4. 回调归属、幂等与防乱序规则（核心）
 调度中心收到回调后，必须按顺序执行以下校验：

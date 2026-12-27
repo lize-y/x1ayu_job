@@ -75,7 +75,7 @@
 2. **两阶段租约超时回收与退避策略**
    - [x] 区分 `DISPATCHING` 租约（防调度器崩溃）与 `ACCEPTED` 租约（防下游长任务假死）。
    - [x] 实现租约回收扫描器：到期后按 `attempt < max_retries` 退回 `RETRY_WAIT`（带指数退避 + Jitter），超限转入 `DEAD`。
-   - [ ] 异步回调超时与自动重试解耦（`accepted_expire_policy` 默认 `DEAD`，可选 `RETRY`）与异步任务心跳续租（`POST /api/v1/callbacks/runs/{run_id}/heartbeat` + `pkg/jobsdk` `ExtendLease`）。
+   - [x] 异步回调超时与自动重试解耦（`accepted_expire_policy` 默认 `DEAD`，可选 `RETRY`）与异步任务心跳续租（`POST /api/v1/callbacks/runs/{run_id}/heartbeat` + `pkg/jobsdk` `ExtendLease`）。
 3. **River 事务型异步队列（取代自研 Outbox）**
    - [x] 集成 `riverqueue/river`（复用 `pgxpool`），在 `job_runs` 进入 `DEAD` 或关键状态变更的**同一 `pgx.Tx` 事务**内调用 `InsertTx` 原子入队（无需手写 Outbox 表和轮询 Relay）。
    - [x] 实现 `internal/domain/queue` 与 `RUN_MODE=worker`：消费 River 异步任务，完成告警通知/死信补偿事件投递，支持 River 内置重试、唯一键防重与优雅停机。

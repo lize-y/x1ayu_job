@@ -664,3 +664,117 @@ func TestTriggerFromContextMissing(t *testing.T) {
 		t.Fatalf("空 context 不应返回 true")
 	}
 }
+
+func TestCallbackClientExtendLease(t *testing.T) {
+	t.Parallel()
+	var (
+		mu             sync.Mutex
+		gotPath        string
+		gotHeaders     http.Header
+		gotReq         contract.HeartbeatRequest
+		gotCalls       int
+		responseStatus = http.StatusOK
+		responseBody   = `{"code":"OK","message":"heartbeat processed","lease_until":"2026-12-26T07:00:00Z","result":"extended"}`
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		gotCalls++
+		gotPath = r.URL.Path
+		gotHeaders = r.Header.Clone()
+		if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+			t.Errorf("心跳请求体解码失败: %v", err)
+		}
+		w.Header().Set(contract.HeaderContentType, contract.ContentTypeJSON)
+		w.WriteHeader(responseStatus)
+		_, _ = w.Write([]byte(responseBody))
+	}))
+	defer server.Close()
+
+	client := NewCallbackClient(server.Client())
+	callbackURL := server.URL + "/api/v1/callbacks/runs/" + testRunID
+
+	// 传入原 callback_url 时应自动拼接 /heartbeat，并补齐 run_id。
+	resp, err := client.ExtendLease(context.Background(), callbackURL, testProjectID, testCallbackToken, contract.HeartbeatRequest{
+		Attempt:         2,
+		ExtendSeconds:   60,
+		ProgressMessage: "processed 50%",
+	})
+	if err != nil {
+		t.Fatalf("ExtendLease() 返回错误: %v", err)
+	}
+	if gotCalls != 1 || gotPath != "/api/v1/callbacks/runs/"+testRunID+"/heartbeat" {
+		t.Fatalf("心跳请求路径 = %s (calls=%d)", gotPath, gotCalls)
+	}
+	if gotHeaders.Get(contract.HeaderProjectID) != testProjectID ||
+		gotHeaders.Get(contract.HeaderCallbackToken) != testCallbackToken ||
+		gotHeaders.Get(contract.HeaderContentType) != contract.ContentTypeJSON {
+		t.Fatalf("心跳请求头不符合契约: %+v", gotHeaders)
+	}
+	if gotReq.RunID != testRunID || gotReq.ProjectID != testProjectID || gotReq.Attempt != 2 ||
+		gotReq.ExtendSeconds != 60 || gotReq.ProgressMessage != "processed 50%" {
+		t.Fatalf("心跳请求体 = %+v", gotReq)
+	}
+	wantLease := time.Date(2026, 12, 26, 7, 0, 0, 0, time.UTC)
+	if resp.Code != contract.ResponseCodeOK || resp.Result != "extended" || !resp.LeaseUntil.Equal(wantLease) {
+		t.Fatalf("心跳响应 = %+v", resp)
+	}
+
+	// 直接传入 heartbeat URL 时不应重复拼接后缀。
+	directURL := callbackURL + "/heartbeat"
+	if _, directErr := client.ExtendLease(context.Background(), directURL, testProjectID, testCallbackToken, contract.HeartbeatRequest{
+		RunID:   testRunID,
+		Attempt: 2,
+	}); directErr != nil {
+		t.Fatalf("直接传入 heartbeat URL 失败: %v", directErr)
+	}
+	if gotPath != "/api/v1/callbacks/runs/"+testRunID+"/heartbeat" {
+		t.Fatalf("直接传入 heartbeat URL 被重复拼接: %s", gotPath)
+	}
+
+	// 非 2xx 响应返回错误且不泄露回调令牌。
+	responseStatus = http.StatusConflict
+	responseBody = `{"code":"CONFLICT","message":"执行记录状态不允许该回调"}`
+	_, err = client.ExtendLease(context.Background(), callbackURL, testProjectID, testCallbackToken, contract.HeartbeatRequest{
+		RunID:   testRunID,
+		Attempt: 2,
+	})
+	if err == nil {
+		t.Fatal("409 心跳响应应返回错误")
+	}
+	if strings.Contains(err.Error(), testCallbackToken) {
+		t.Fatalf("错误信息不应泄露回调令牌: %v", err)
+	}
+	if !strings.Contains(err.Error(), contract.ErrorCodeConflict) {
+		t.Fatalf("错误信息应包含错误码 CONFLICT: %v", err)
+	}
+}
+
+func TestCallbackClientExtendLeaseValidation(t *testing.T) {
+	t.Parallel()
+	client := NewCallbackClient(nil)
+	valid := contract.HeartbeatRequest{RunID: testRunID, Attempt: 1}
+	tests := []struct {
+		name    string
+		url     string
+		project string
+		token   string
+		req     contract.HeartbeatRequest
+	}{
+		{name: "缺少 callback URL", url: "", project: testProjectID, token: testCallbackToken, req: valid},
+		{name: "缺少 project id", url: "http://example.invalid/hb", project: "", token: testCallbackToken, req: valid},
+		{name: "缺少 token", url: "http://example.invalid/hb", project: testProjectID, token: "", req: valid},
+		{name: "缺少 run id", url: "http://example.invalid/hb", project: testProjectID, token: testCallbackToken,
+			req: contract.HeartbeatRequest{Attempt: 1}},
+		{name: "attempt 非正数", url: "http://example.invalid/hb", project: testProjectID, token: testCallbackToken,
+			req: contract.HeartbeatRequest{RunID: testRunID}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := client.ExtendLease(context.Background(), tt.url, tt.project, tt.token, tt.req); err == nil {
+				t.Fatalf("应返回参数校验错误")
+			}
+		})
+	}
+}

@@ -78,6 +78,12 @@
         <label class="field"><span class="field-label">{{t .Locale "jobs.field.max_retries"}}</span><input class="input" type="number" name="max_retries" value="3" min="0"></label>
         <label class="field"><span class="field-label">{{t .Locale "jobs.field.dispatch_ttl"}}</span><input class="input" type="number" name="dispatch_lease_ttl_sec" value="60" min="1"></label>
         <label class="field"><span class="field-label">{{t .Locale "jobs.field.accepted_ttl"}}</span><input class="input" type="number" name="accepted_lease_ttl_sec" value="300" min="1"></label>
+        <label class="field"><span class="field-label">{{t .Locale "jobs.field.accepted_expire_policy"}}</span>
+          <select class="select" name="accepted_expire_policy">
+            <option value="DEAD" selected>{{t .Locale "jobs.policy.dead"}}</option>
+            <option value="RETRY">{{t .Locale "jobs.policy.retry"}}</option>
+          </select>
+        </label>
         <label class="field field-full"><span class="field-label">{{t .Locale "jobs.field.payload"}}</span><textarea class="textarea" name="payload" rows="3">{"batch_size": 100, "source": "scheduler"}</textarea></label>
       </div>
     </div>
@@ -102,6 +108,7 @@
           <th>{{t .Locale "jobs.col.job"}}</th>
           <th>{{t .Locale "jobs.col.schedule"}}</th>
           <th>{{t .Locale "jobs.col.mode"}}</th>
+          <th>{{t .Locale "jobs.col.policy"}}</th>
           <th>{{t .Locale "jobs.col.enabled"}}</th>
           <th class="col-actions">{{t .Locale "jobs.col.actions"}}</th>
         </tr>
@@ -125,6 +132,9 @@
             {{if .AllowAsync}}<span class="pill pill-info"><span class="pill-dot"></span>{{t $.Locale "jobs.async_202"}}</span>{{else}}<span class="pill pill-neutral"><span class="pill-dot"></span>{{t $.Locale "jobs.sync_200"}}</span>{{end}}
           </td>
           <td>
+            {{if eq .AcceptedExpirePolicy "RETRY"}}<span class="chip chip-plain">{{t $.Locale "jobs.policy.retry"}}</span>{{else}}<span class="chip chip-plain">{{t $.Locale "jobs.policy.dead"}}</span>{{end}}
+          </td>
+          <td>
             {{if hasPerm $.Permissions "job:write"}}
             <form class="inline-form" hx-post="/jobs/{{pathEscape .ProjectID}}/{{pathEscape .JobKey}}/toggle" hx-target="#jobs-table" hx-swap="outerHTML">
               <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
@@ -137,7 +147,7 @@
           <td class="col-actions">
             <div class="row-actions">
               {{if hasPerm $.Permissions "job:write"}}
-              <button type="button" class="btn btn-secondary btn-small" disabled title="{{t $.Locale "common.edit"}}">{{t $.Locale "common.edit"}}</button>
+              <button type="button" class="btn btn-secondary btn-small" data-open-dialog="job-edit-{{pathEscape .ProjectID}}-{{pathEscape .JobKey}}" title="{{t $.Locale "common.edit"}}">{{t $.Locale "common.edit"}}</button>
               {{end}}
               {{if hasPerm $.Permissions "job:trigger"}}
               <form class="inline-form" hx-post="/jobs/{{pathEscape .ProjectID}}/{{pathEscape .JobKey}}/trigger" hx-target="#job-trigger-result" hx-swap="outerHTML">
@@ -154,6 +164,58 @@
   </div>
   {{else}}
   <div class="table-empty">{{t .Locale "jobs.empty"}}</div>
+  {{end}}
+  {{if hasPerm .Permissions "job:write"}}
+  {{range .Jobs}}
+  <dialog class="modal-dialog modal-wide" id="job-edit-{{pathEscape .ProjectID}}-{{pathEscape .JobKey}}" aria-labelledby="job-edit-title-{{pathEscape .ProjectID}}-{{pathEscape .JobKey}}">
+    <form hx-post="/jobs/{{pathEscape .ProjectID}}/{{pathEscape .JobKey}}" hx-target="#jobs-table" hx-swap="outerHTML" method="post" action="/jobs/{{pathEscape .ProjectID}}/{{pathEscape .JobKey}}">
+      <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+      <header class="dialog-header">
+        <h2 class="dialog-title" id="job-edit-title-{{pathEscape .ProjectID}}-{{pathEscape .JobKey}}">{{t $.Locale "common.edit"}} · {{.JobKey}}</h2>
+        <button type="button" class="dialog-close" data-close-dialog aria-label="{{t $.Locale "common.close"}}" title="{{t $.Locale "common.close"}}">×</button>
+      </header>
+      <div class="dialog-body">
+        <div class="form-grid">
+          <label class="field"><span class="field-label">{{t $.Locale "jobs.field.name"}}</span><input class="input" type="text" name="name" value="{{.Name}}" required></label>
+          <label class="field"><span class="field-label">{{t $.Locale "jobs.field.http_method"}}</span>
+            <select class="select" name="http_method">
+              <option value="POST"{{if eq .HTTPMethod "POST"}} selected{{end}}>POST</option>
+              <option value="PUT"{{if eq .HTTPMethod "PUT"}} selected{{end}}>PUT</option>
+            </select>
+          </label>
+          <label class="field field-full"><span class="field-label">{{t $.Locale "jobs.field.target_path"}}</span><input class="input" type="text" name="target_path" value="{{.TargetPath}}" required></label>
+          <label class="field"><span class="field-label">{{t $.Locale "jobs.field.schedule_type"}}</span>
+            <select class="select" name="schedule_type">
+              <option value="CRON"{{if eq .ScheduleType "CRON"}} selected{{end}}>CRON</option>
+              <option value="MANUAL"{{if eq .ScheduleType "MANUAL"}} selected{{end}}>MANUAL</option>
+            </select>
+          </label>
+          <label class="field"><span class="field-label">{{t $.Locale "jobs.field.cron_expr"}}</span><input class="input" type="text" name="cron_expr" value="{{.CronExpr}}" placeholder="*/5 * * * *"></label>
+          <label class="field"><span class="field-label">{{t $.Locale "jobs.field.timezone"}}</span><input class="input" type="text" name="timezone" value="{{.Timezone}}"></label>
+          <label class="field"><span class="field-label">{{t $.Locale "jobs.field.allow_async"}}</span>
+            <select class="select" name="allow_async">
+              <option value="false"{{if not .AllowAsync}} selected{{end}}>{{t $.Locale "jobs.sync_200"}}</option>
+              <option value="true"{{if .AllowAsync}} selected{{end}}>{{t $.Locale "jobs.async_202_callback"}}</option>
+            </select>
+          </label>
+          <label class="field"><span class="field-label">{{t $.Locale "jobs.field.max_retries"}}</span><input class="input" type="number" name="max_retries" value="{{.MaxRetries}}" min="0"></label>
+          <label class="field"><span class="field-label">{{t $.Locale "jobs.field.dispatch_ttl"}}</span><input class="input" type="number" name="dispatch_lease_ttl_sec" value="{{.DispatchLeaseTTLSec}}" min="1"></label>
+          <label class="field"><span class="field-label">{{t $.Locale "jobs.field.accepted_ttl"}}</span><input class="input" type="number" name="accepted_lease_ttl_sec" value="{{.AcceptedLeaseTTLSec}}" min="1"></label>
+          <label class="field"><span class="field-label">{{t $.Locale "jobs.field.accepted_expire_policy"}}</span>
+            <select class="select" name="accepted_expire_policy">
+              <option value="DEAD"{{if ne .AcceptedExpirePolicy "RETRY"}} selected{{end}}>{{t $.Locale "jobs.policy.dead"}}</option>
+              <option value="RETRY"{{if eq .AcceptedExpirePolicy "RETRY"}} selected{{end}}>{{t $.Locale "jobs.policy.retry"}}</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="btn btn-secondary" data-close-dialog>{{t $.Locale "common.cancel"}}</button>
+        <button class="btn" type="submit">{{t $.Locale "common.save"}}</button>
+      </footer>
+    </form>
+  </dialog>
+  {{end}}
   {{end}}
 </div>
 {{end}}

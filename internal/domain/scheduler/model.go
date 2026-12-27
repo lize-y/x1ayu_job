@@ -67,6 +67,22 @@ const (
 	AlertEventLeaseExpired = "LEASE_EXPIRED"
 )
 
+// 异步回调超时策略枚举，与 migrations/00005_async_lease_policy.sql 的 CHECK 约束一致。
+const (
+	// AcceptedExpirePolicyDead 表示 ACCEPTED 租约超时后直接转入 DEAD 并告警，不自动起新 attempt。
+	AcceptedExpirePolicyDead = "DEAD"
+	// AcceptedExpirePolicyRetry 表示 ACCEPTED 租约超时后按 attempt < max_retries 退回 RETRY_WAIT。
+	AcceptedExpirePolicyRetry = "RETRY"
+)
+
+// 心跳续租结果枚举，用于返回给 HTTP 心跳入口记录与响应。
+const (
+	// LeaseExtendResultExtended 表示本次心跳成功延长了 ACCEPTED 租约。
+	LeaseExtendResultExtended = "extended"
+	// LeaseExtendResultIgnoredStale 表示旧 attempt 或非 ACCEPTED 状态的心跳被幂等忽略。
+	LeaseExtendResultIgnoredStale = "ignored_stale"
+)
+
 // 调度器默认租约与超时预算常量。
 const (
 	DefaultDispatchLeaseTTL = 60 * time.Second
@@ -77,6 +93,12 @@ const (
 	MaxResponseSummaryBytes = 4096
 	// MaxReplayBatchSize 表示单次批量死信重放允许的最大去重后条数。
 	MaxReplayBatchSize = 50
+	// AcceptedLeaseMaxLifetimeFloor 表示 ACCEPTED 心跳续租总存活时长下限（1 小时）。
+	AcceptedLeaseMaxLifetimeFloor = 3600 * time.Second
+	// AcceptedLeaseMaxLifetimeTTLFactor 表示总存活时长上限相对于任务 accepted_lease_ttl_sec 的倍率。
+	AcceptedLeaseMaxLifetimeTTLFactor = 6
+	// MaxHeartbeatProgressBytes 表示心跳 progress_message 落库的最大字节数。
+	MaxHeartbeatProgressBytes = 1024
 )
 
 // 调度存储与状态机哨兵错误。
@@ -114,49 +136,52 @@ type ProjectEndpoint struct {
 
 // JobDefinition 表示任务的调度定义与重试策略。
 type JobDefinition struct {
-	ID                  int64
-	ProjectID           string
-	JobKey              string
-	Name                string
-	TargetPath          string
-	HTTPMethod          string
-	ScheduleType        string
-	CronExpr            string
-	Timezone            string
-	Payload             []byte
-	MaxRetries          int
-	AllowAsync          bool
-	DispatchLeaseTTLSec int
-	AcceptedLeaseTTLSec int
-	Status              string
-	NextTriggerAt       *time.Time
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	ID                   int64
+	ProjectID            string
+	JobKey               string
+	Name                 string
+	TargetPath           string
+	HTTPMethod           string
+	ScheduleType         string
+	CronExpr             string
+	Timezone             string
+	Payload              []byte
+	MaxRetries           int
+	AllowAsync           bool
+	DispatchLeaseTTLSec  int
+	AcceptedLeaseTTLSec  int
+	AcceptedExpirePolicy string
+	Status               string
+	NextTriggerAt        *time.Time
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
 }
 
 // JobRun 表示一次任务执行实例及其状态机字段。
 type JobRun struct {
-	ID                int64
-	RunID             string
-	ParentRunID       *string
-	ProjectID         string
-	JobKey            string
-	IdempotencyKey    string
-	Status            string
-	Attempt           int
-	MaxRetries        int
-	ScheduledAt       time.Time
-	NextRunAt         time.Time
-	LeaseUntil        *time.Time
-	CallbackTokenHash string
-	Payload           []byte
-	TraceID           string
-	IsReplay          bool
-	LastHTTPStatus    *int
-	LastError         string
-	FinishedAt        *time.Time
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	ID                   int64
+	RunID                string
+	ParentRunID          *string
+	ProjectID            string
+	JobKey               string
+	IdempotencyKey       string
+	Status               string
+	Attempt              int
+	MaxRetries           int
+	ScheduledAt          time.Time
+	NextRunAt            time.Time
+	LeaseUntil           *time.Time
+	CallbackTokenHash    string
+	Payload              []byte
+	TraceID              string
+	IsReplay             bool
+	LastHTTPStatus       *int
+	LastError            string
+	FinishedAt           *time.Time
+	AcceptedExpirePolicy string
+	AcceptedAt           *time.Time
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
 }
 
 // JobRunFilter 表示管理台查询执行记录的筛选条件。
@@ -217,6 +242,29 @@ type CallbackResult struct {
 	RunStatus      string
 }
 
+// ExtendLeaseParams 表示异步任务心跳续租入口提交的一次续租请求。
+type ExtendLeaseParams struct {
+	RunID           string
+	ProjectID       string
+	CallbackToken   string
+	Attempt         int
+	ExtendSeconds   int
+	ProgressMessage string
+}
+
+// ExtendLeaseResult 表示一次心跳续租的处理结果与关联上下文。
+type ExtendLeaseResult struct {
+	Outcome        string
+	RunID          string
+	ProjectID      string
+	JobKey         string
+	TraceID        string
+	Attempt        int
+	CurrentAttempt int
+	RunStatus      string
+	LeaseUntil     *time.Time
+}
+
 // CreateEndpointParams 表示创建接入点的输入参数。
 type CreateEndpointParams struct {
 	ProjectID       string
@@ -262,23 +310,44 @@ type AlertEvent struct {
 	OccurredAt   time.Time
 }
 
-// CreateJobDefinitionParams 表示创建任务定义的输入参数。
+// CreateJobDefinitionParams 表示创建或更新任务定义的输入参数。
 type CreateJobDefinitionParams struct {
-	ProjectID           string
-	JobKey              string
-	Name                string
-	TargetPath          string
-	HTTPMethod          string
-	ScheduleType        string
-	CronExpr            string
-	Timezone            string
-	Payload             []byte
-	MaxRetries          int
-	AllowAsync          bool
-	DispatchLeaseTTLSec int
-	AcceptedLeaseTTLSec int
-	Status              string
-	NextTriggerAt       *time.Time
+	ProjectID            string
+	JobKey               string
+	Name                 string
+	TargetPath           string
+	HTTPMethod           string
+	ScheduleType         string
+	CronExpr             string
+	Timezone             string
+	Payload              []byte
+	MaxRetries           int
+	AllowAsync           bool
+	DispatchLeaseTTLSec  int
+	AcceptedLeaseTTLSec  int
+	AcceptedExpirePolicy string
+	Status               string
+	NextTriggerAt        *time.Time
+}
+
+// UpdateJobDefinitionParams 表示更新任务定义的输入参数。
+// 除 ProjectID 与 JobKey 外，留空字段在更新时保留原值，避免误清空已有配置。
+type UpdateJobDefinitionParams struct {
+	ProjectID            string
+	JobKey               string
+	Name                 string
+	TargetPath           string
+	HTTPMethod           string
+	ScheduleType         string
+	CronExpr             string
+	Timezone             string
+	Payload              []byte
+	MaxRetries           *int
+	AllowAsync           *bool
+	DispatchLeaseTTLSec  int
+	AcceptedLeaseTTLSec  int
+	AcceptedExpirePolicy string
+	Status               string
 }
 
 // CreateManualRunParams 表示手动触发或死信重放创建 job_runs 的输入参数。

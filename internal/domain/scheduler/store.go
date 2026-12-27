@@ -94,6 +94,8 @@ func scanJobRun(scanner rowScanner) (JobRun, error) {
 		&run.LastHTTPStatus,
 		&run.LastError,
 		&run.FinishedAt,
+		&run.AcceptedExpirePolicy,
+		&run.AcceptedAt,
 		&run.CreatedAt,
 		&run.UpdatedAt,
 	); err != nil {
@@ -129,6 +131,8 @@ func scanClaimedRun(scanner rowScanner) (ClaimedRun, error) {
 		&run.LastHTTPStatus,
 		&run.LastError,
 		&run.FinishedAt,
+		&run.AcceptedExpirePolicy,
+		&run.AcceptedAt,
 		&run.CreatedAt,
 		&run.UpdatedAt,
 		&leaseSeconds,
@@ -186,6 +190,7 @@ func scanJobDefinition(scanner rowScanner) (JobDefinition, error) {
 		&def.AllowAsync,
 		&def.DispatchLeaseTTLSec,
 		&def.AcceptedLeaseTTLSec,
+		&def.AcceptedExpirePolicy,
 		&def.Status,
 		&def.NextTriggerAt,
 		&def.CreatedAt,
@@ -195,6 +200,20 @@ func scanJobDefinition(scanner rowScanner) (JobDefinition, error) {
 	}
 	def.Payload = []byte(payloadText)
 	return def, nil
+}
+
+// normalizeAcceptedExpirePolicy 校验并归一化异步回调超时策略，空值默认 DEAD，非法值返回错误。
+func normalizeAcceptedExpirePolicy(raw string) (string, error) {
+	policy := strings.ToUpper(strings.TrimSpace(raw))
+	if policy == "" {
+		return AcceptedExpirePolicyDead, nil
+	}
+	switch policy {
+	case AcceptedExpirePolicyDead, AcceptedExpirePolicyRetry:
+		return policy, nil
+	default:
+		return "", errors.New("scheduler: accepted_expire_policy 仅支持 DEAD 或 RETRY")
+	}
 }
 
 func (s *Store) withTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
@@ -549,6 +568,10 @@ func (s *Store) CreateJobDefinition(ctx context.Context, p CreateJobDefinitionPa
 	if acceptedTTL <= 0 {
 		acceptedTTL = int(DefaultAcceptedLeaseTTL / time.Second)
 	}
+	expirePolicy, err := normalizeAcceptedExpirePolicy(p.AcceptedExpirePolicy)
+	if err != nil {
+		return JobDefinition{}, err
+	}
 	payload := p.Payload
 	if len(payload) == 0 {
 		payload = []byte("{}")
@@ -563,8 +586,8 @@ func (s *Store) CreateJobDefinition(ctx context.Context, p CreateJobDefinitionPa
 		nextTrigger = &utc
 	}
 	if scheduleType == ScheduleTypeCron {
-		if _, err := ParseCronSchedule(p.CronExpr, timezone); err != nil {
-			return JobDefinition{}, err
+		if _, parseErr := ParseCronSchedule(p.CronExpr, timezone); parseErr != nil {
+			return JobDefinition{}, parseErr
 		}
 		if nextTrigger == nil {
 			calculated, calcErr := NextCronOccurrence(p.CronExpr, timezone, time.Now().UTC())
@@ -579,21 +602,181 @@ func (s *Store) CreateJobDefinition(ctx context.Context, p CreateJobDefinitionPa
 INSERT INTO job_definitions (
   project_id, job_key, name, target_path, http_method, schedule_type, cron_expr,
   timezone, payload, max_retries, allow_async, dispatch_lease_ttl_sec,
-  accepted_lease_ttl_sec, status, next_trigger_at
+  accepted_lease_ttl_sec, accepted_expire_policy, status, next_trigger_at
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 RETURNING id, project_id, job_key, name, target_path, http_method, schedule_type,
   cron_expr, timezone, payload, max_retries, allow_async, dispatch_lease_ttl_sec,
-  accepted_lease_ttl_sec, status, next_trigger_at, created_at, updated_at
+  accepted_lease_ttl_sec, accepted_expire_policy, status, next_trigger_at, created_at, updated_at
 `,
 		p.ProjectID, p.JobKey, p.Name, p.TargetPath, method, scheduleType, p.CronExpr,
 		timezone, string(payload), p.MaxRetries, p.AllowAsync, dispatchTTL,
-		acceptedTTL, status, timePtrArg(nextTrigger),
+		acceptedTTL, expirePolicy, status, timePtrArg(nextTrigger),
 	))
 	if err != nil {
 		return JobDefinition{}, mapWriteError("scheduler: 创建任务定义失败", err)
 	}
 	return def, nil
+}
+
+// UpdateJobDefinition 更新任务定义配置，返回落库后的完整记录。
+//
+// 除 ProjectID 与 JobKey 外，留空字段保留原值；accepted_expire_policy 仅影响后续新建的执行实例，
+// 在途实例使用创建时快照的策略。支持通过状态 ENTERED 重新启用并重算 Cron 下次触发时间。
+func (s *Store) UpdateJobDefinition(ctx context.Context, p UpdateJobDefinitionParams) (JobDefinition, error) {
+	if s == nil || s.pool == nil {
+		return JobDefinition{}, errors.New("scheduler: 存储未初始化")
+	}
+	projectID := strings.TrimSpace(p.ProjectID)
+	jobKey := strings.TrimSpace(p.JobKey)
+	if projectID == "" || jobKey == "" {
+		return JobDefinition{}, errors.New("scheduler: 更新任务定义缺少 project_id 或 job_key")
+	}
+	method := strings.ToUpper(strings.TrimSpace(p.HTTPMethod))
+	if method != "" && method != HTTPMethodPost && method != HTTPMethodPut {
+		return JobDefinition{}, errors.New("scheduler: HTTP 方法仅支持 POST 或 PUT")
+	}
+	scheduleType := strings.ToUpper(strings.TrimSpace(p.ScheduleType))
+	if scheduleType != "" && scheduleType != ScheduleTypeCron && scheduleType != ScheduleTypeManual {
+		return JobDefinition{}, errors.New("scheduler: 调度类型仅支持 CRON 或 MANUAL")
+	}
+	status := strings.ToUpper(strings.TrimSpace(p.Status))
+	if status != "" && status != JobStatusEnabled && status != JobStatusDisabled {
+		return JobDefinition{}, errors.New("scheduler: 任务状态非法")
+	}
+	if p.MaxRetries != nil && *p.MaxRetries < 0 {
+		return JobDefinition{}, errors.New("scheduler: max_retries 不能为负数")
+	}
+	if p.DispatchLeaseTTLSec < 0 {
+		return JobDefinition{}, errors.New("scheduler: 投递租约秒数不能为负数")
+	}
+	if p.AcceptedLeaseTTLSec < 0 {
+		return JobDefinition{}, errors.New("scheduler: 受理租约秒数不能为负数")
+	}
+	expirePolicy := ""
+	if strings.TrimSpace(p.AcceptedExpirePolicy) != "" {
+		normalized, err := normalizeAcceptedExpirePolicy(p.AcceptedExpirePolicy)
+		if err != nil {
+			return JobDefinition{}, err
+		}
+		expirePolicy = normalized
+	}
+	payload := p.Payload
+	if len(payload) > 0 && !json.Valid(payload) {
+		return JobDefinition{}, errors.New("scheduler: 任务 payload 不是合法 JSON")
+	}
+
+	var updated JobDefinition
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		current, err := scanJobDefinition(tx.QueryRow(ctx, `
+SELECT id, project_id, job_key, name, target_path, http_method, schedule_type,
+  cron_expr, timezone, payload, max_retries, allow_async, dispatch_lease_ttl_sec,
+  accepted_lease_ttl_sec, accepted_expire_policy, status, next_trigger_at, created_at, updated_at
+FROM job_definitions
+WHERE project_id = $1 AND job_key = $2
+FOR UPDATE
+`, projectID, jobKey))
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("scheduler: 更新任务定义失败: %w", ErrNotFound)
+			}
+			return fmt.Errorf("scheduler: 查询任务定义失败: %w", err)
+		}
+
+		nextName := firstNonEmpty(p.Name, current.Name)
+		nextTargetPath := firstNonEmpty(p.TargetPath, current.TargetPath)
+		nextMethod := firstNonEmpty(method, current.HTTPMethod)
+		nextScheduleType := firstNonEmpty(scheduleType, current.ScheduleType)
+		nextCronExpr := p.CronExpr
+		if strings.TrimSpace(nextCronExpr) == "" {
+			nextCronExpr = current.CronExpr
+		}
+		nextTimezone := firstNonEmpty(p.Timezone, current.Timezone)
+		nextPayload := current.Payload
+		if len(payload) > 0 {
+			nextPayload = payload
+		}
+		nextMaxRetries := current.MaxRetries
+		if p.MaxRetries != nil {
+			nextMaxRetries = *p.MaxRetries
+		}
+		nextAllowAsync := current.AllowAsync
+		if p.AllowAsync != nil {
+			nextAllowAsync = *p.AllowAsync
+		}
+		nextDispatchTTL := current.DispatchLeaseTTLSec
+		if p.DispatchLeaseTTLSec > 0 {
+			nextDispatchTTL = p.DispatchLeaseTTLSec
+		}
+		nextAcceptedTTL := current.AcceptedLeaseTTLSec
+		if p.AcceptedLeaseTTLSec > 0 {
+			nextAcceptedTTL = p.AcceptedLeaseTTLSec
+		}
+		nextExpirePolicy := firstNonEmpty(expirePolicy, current.AcceptedExpirePolicy)
+		nextStatus := firstNonEmpty(status, current.Status)
+
+		nextTrigger := current.NextTriggerAt
+		if nextScheduleType == ScheduleTypeCron {
+			if _, parseErr := ParseCronSchedule(nextCronExpr, nextTimezone); parseErr != nil {
+				return parseErr
+			}
+			needRecalc := nextStatus == JobStatusEnabled && nextTrigger == nil
+			if p.CronExpr != "" || p.Timezone != "" || (status == JobStatusEnabled && current.Status != JobStatusEnabled) {
+				needRecalc = needRecalc || nextStatus == JobStatusEnabled
+			}
+			if needRecalc {
+				calculated, calcErr := NextCronOccurrence(nextCronExpr, nextTimezone, time.Now().UTC())
+				if calcErr != nil {
+					return fmt.Errorf("scheduler: 计算任务下次触发时间失败: %w", calcErr)
+				}
+				nextTrigger = &calculated
+			}
+		} else {
+			nextTrigger = nil
+		}
+
+		updated, err = scanJobDefinition(tx.QueryRow(ctx, `
+UPDATE job_definitions
+SET name = $3,
+    target_path = $4,
+    http_method = $5,
+    schedule_type = $6,
+    cron_expr = $7,
+    timezone = $8,
+    payload = $9,
+    max_retries = $10,
+    allow_async = $11,
+    dispatch_lease_ttl_sec = $12,
+    accepted_lease_ttl_sec = $13,
+    accepted_expire_policy = $14,
+    status = $15,
+    next_trigger_at = $16,
+    updated_at = NOW()
+WHERE id = $1
+  AND project_id = $2
+RETURNING id, project_id, job_key, name, target_path, http_method, schedule_type,
+  cron_expr, timezone, payload, max_retries, allow_async, dispatch_lease_ttl_sec,
+  accepted_lease_ttl_sec, accepted_expire_policy, status, next_trigger_at, created_at, updated_at
+`, current.ID, current.ProjectID, nextName, nextTargetPath, nextMethod, nextScheduleType,
+			nextCronExpr, nextTimezone, string(nextPayload), nextMaxRetries, nextAllowAsync,
+			nextDispatchTTL, nextAcceptedTTL, nextExpirePolicy, nextStatus, timePtrArg(nextTrigger),
+		))
+		if err != nil {
+			return fmt.Errorf("scheduler: 更新任务定义失败: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return JobDefinition{}, err
+	}
+	return updated, nil
+}
+
+func firstNonEmpty(primary, fallback string) string {
+	if strings.TrimSpace(primary) != "" {
+		return strings.TrimSpace(primary)
+	}
+	return fallback
 }
 
 // GetJobDefinition 按项目与任务键查询任务定义。
@@ -604,7 +787,7 @@ func (s *Store) GetJobDefinition(ctx context.Context, projectID, jobKey string) 
 	def, err := scanJobDefinition(s.pool.QueryRow(ctx, `
 SELECT id, project_id, job_key, name, target_path, http_method, schedule_type,
   cron_expr, timezone, payload, max_retries, allow_async, dispatch_lease_ttl_sec,
-  accepted_lease_ttl_sec, status, next_trigger_at, created_at, updated_at
+  accepted_lease_ttl_sec, accepted_expire_policy, status, next_trigger_at, created_at, updated_at
 FROM job_definitions
 WHERE project_id = $1 AND job_key = $2
 `, projectID, jobKey))
@@ -625,7 +808,7 @@ func (s *Store) ListJobDefinitions(ctx context.Context) ([]JobDefinition, error)
 	rows, err := s.pool.Query(ctx, `
 SELECT id, project_id, job_key, name, target_path, http_method, schedule_type,
   cron_expr, timezone, payload, max_retries, allow_async, dispatch_lease_ttl_sec,
-  accepted_lease_ttl_sec, status, next_trigger_at, created_at, updated_at
+  accepted_lease_ttl_sec, accepted_expire_policy, status, next_trigger_at, created_at, updated_at
 FROM job_definitions
 ORDER BY id
 `)
@@ -662,7 +845,7 @@ func (s *Store) ToggleJobDefinitionStatus(ctx context.Context, projectID, jobKey
 		def, err := scanJobDefinition(tx.QueryRow(ctx, `
 SELECT id, project_id, job_key, name, target_path, http_method, schedule_type,
   cron_expr, timezone, payload, max_retries, allow_async, dispatch_lease_ttl_sec,
-  accepted_lease_ttl_sec, status, next_trigger_at, created_at, updated_at
+  accepted_lease_ttl_sec, accepted_expire_policy, status, next_trigger_at, created_at, updated_at
 FROM job_definitions
 WHERE project_id = $1 AND job_key = $2
 FOR UPDATE
@@ -695,7 +878,7 @@ SET status = $2,
 WHERE id = $1
 RETURNING id, project_id, job_key, name, target_path, http_method, schedule_type,
   cron_expr, timezone, payload, max_retries, allow_async, dispatch_lease_ttl_sec,
-  accepted_lease_ttl_sec, status, next_trigger_at, created_at, updated_at
+  accepted_lease_ttl_sec, accepted_expire_policy, status, next_trigger_at, created_at, updated_at
 `, def.ID, newStatus, timePtrArg(nextTrigger)))
 		if err != nil {
 			return fmt.Errorf("scheduler: 切换任务定义状态失败: %w", err)
@@ -724,7 +907,7 @@ func (s *Store) ListJobRuns(ctx context.Context, filter JobRunFilter) ([]JobRun,
 SELECT id, run_id, parent_run_id, project_id, job_key, idempotency_key,
   status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
   callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
-  finished_at, created_at, updated_at
+  finished_at, accepted_expire_policy, accepted_at, created_at, updated_at
 FROM job_runs
 WHERE ($1::text = '' OR project_id = $1::text)
   AND ($2::text = '' OR job_key = $2::text)
@@ -825,13 +1008,14 @@ func (s *Store) PlanDueJobs(ctx context.Context, now time.Time, limit int) (int,
 		timezone      string
 		payload       []byte
 		maxRetries    int
+		expirePolicy  string
 		nextTriggerAt time.Time
 	}
 
 	created := 0
 	err := s.withTx(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT id, project_id, job_key, cron_expr, timezone, payload, max_retries, next_trigger_at
+SELECT id, project_id, job_key, cron_expr, timezone, payload, max_retries, accepted_expire_policy, next_trigger_at
 FROM job_definitions
 WHERE status = 'ENABLED'
   AND schedule_type = 'CRON'
@@ -853,7 +1037,7 @@ FOR UPDATE SKIP LOCKED
 			)
 			if scanErr := rows.Scan(
 				&item.id, &item.projectID, &item.jobKey, &item.cronExpr, &item.timezone,
-				&payloadText, &item.maxRetries, &item.nextTriggerAt,
+				&payloadText, &item.maxRetries, &item.expirePolicy, &item.nextTriggerAt,
 			); scanErr != nil {
 				rows.Close()
 				return fmt.Errorf("scheduler: 扫描到期任务定义失败: %w", scanErr)
@@ -907,16 +1091,20 @@ FOR UPDATE SKIP LOCKED
 			if len(payload) == 0 {
 				payload = []byte("{}")
 			}
+			expirePolicy, policyErr := normalizeAcceptedExpirePolicy(item.expirePolicy)
+			if policyErr != nil {
+				return policyErr
+			}
 			tag, insertErr := tx.Exec(ctx, `
 INSERT INTO job_runs (
   run_id, project_id, job_key, idempotency_key, status, attempt, max_retries,
-  scheduled_at, next_run_at, payload, trace_id, is_replay
+  scheduled_at, next_run_at, payload, trace_id, is_replay, accepted_expire_policy
 )
-VALUES ($1, $2, $3, $4, 'PENDING', 0, $5, $6, $7, $8, $9, FALSE)
+VALUES ($1, $2, $3, $4, 'PENDING', 0, $5, $6, $7, $8, $9, FALSE, $10)
 ON CONFLICT (idempotency_key) DO NOTHING
 `,
 				runID, item.projectID, item.jobKey, idempotencyKey, item.maxRetries,
-				scheduledAt, now, string(payload), observability.NewTraceID(),
+				scheduledAt, now, string(payload), observability.NewTraceID(), expirePolicy,
 			)
 			if insertErr != nil {
 				return fmt.Errorf("scheduler: 创建计划执行记录失败: %w", insertErr)
@@ -983,7 +1171,8 @@ WHERE jr.id = c.id
 RETURNING jr.id, jr.run_id, jr.parent_run_id, jr.project_id, jr.job_key,
   jr.idempotency_key, jr.status, jr.attempt, jr.max_retries, jr.scheduled_at,
   jr.next_run_at, jr.lease_until, jr.callback_token_hash, jr.payload, jr.trace_id,
-  jr.is_replay, jr.last_http_status, jr.last_error, jr.finished_at, jr.created_at,
+  jr.is_replay, jr.last_http_status, jr.last_error, jr.finished_at,
+  jr.accepted_expire_policy, jr.accepted_at, jr.created_at,
   jr.updated_at, c.dispatch_lease_ttl_sec
 `, limit, leaseSeconds)
 	if err != nil {
@@ -1078,7 +1267,8 @@ WHERE run_id = $1
 
 // MarkAccepted 将异步受理的 DISPATCHING 记录推进为 ACCEPTED，并写入回调令牌哈希与受理租约。
 //
-// 租约到期时间统一在 PostgreSQL 侧以 NOW() + make_interval(secs => $5) 计算，避免多节点时钟偏移。
+// 受理租约到期时间与 accepted_at 统一在 PostgreSQL 侧以 NOW() 计算，避免多节点时钟偏移；
+// accepted_at 用于心跳续租的总存活时长上限控制。
 func (s *Store) MarkAccepted(ctx context.Context, runID string, attempt, httpStatus int, callbackTokenHash string, leaseTTL time.Duration) error {
 	if s == nil || s.pool == nil {
 		return errors.New("scheduler: 存储未初始化")
@@ -1092,6 +1282,7 @@ SET status = 'ACCEPTED',
     last_http_status = $3,
     last_error = '',
     callback_token_hash = $4,
+    accepted_at = NOW(),
     lease_until = NOW() + make_interval(secs => $5),
     finished_at = NULL,
     updated_at = NOW()
@@ -1207,7 +1398,7 @@ func (s *Store) ApplyCallback(ctx context.Context, p CallbackParams) (CallbackRe
 SELECT id, run_id, parent_run_id, project_id, job_key, idempotency_key,
   status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
   callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
-  finished_at, created_at, updated_at
+  finished_at, accepted_expire_policy, accepted_at, created_at, updated_at
 FROM job_runs
 WHERE run_id = $1
 FOR UPDATE
@@ -1364,6 +1555,165 @@ func callbackText(primary, fallback string) string {
 	return strings.TrimSpace(fallback)
 }
 
+// AcceptedLeaseMaxLifetime 返回 ACCEPTED 心跳续租的最大总存活时长：max(accepted_lease_ttl_sec * 6, 3600) 秒。
+func AcceptedLeaseMaxLifetime(acceptedLeaseTTLSec int) time.Duration {
+	if acceptedLeaseTTLSec <= 0 {
+		acceptedLeaseTTLSec = int(DefaultAcceptedLeaseTTL / time.Second)
+	}
+	maxLifetime := time.Duration(acceptedLeaseTTLSec*AcceptedLeaseMaxLifetimeTTLFactor) * time.Second
+	if maxLifetime < AcceptedLeaseMaxLifetimeFloor {
+		maxLifetime = AcceptedLeaseMaxLifetimeFloor
+	}
+	return maxLifetime
+}
+
+// clampExtendSeconds 将心跳续租步长钳制在 [1, accepted_lease_ttl_sec]，未指定时使用任务定义的受理租约时长。
+func clampExtendSeconds(requested, acceptedLeaseTTLSec int) int {
+	maxSeconds := acceptedLeaseTTLSec
+	if maxSeconds <= 0 {
+		maxSeconds = int(DefaultAcceptedLeaseTTL / time.Second)
+	}
+	if requested <= 0 {
+		return maxSeconds
+	}
+	if requested > maxSeconds {
+		return maxSeconds
+	}
+	return requested
+}
+
+// ExtendAcceptedLease 校验回调归属与令牌并延长 ACCEPTED 阶段的心跳租约。
+//
+// 校验与防乱序规则与 ApplyCallback 一致：强制匹配 run_id、project_id、attempt 与 status = 'ACCEPTED'。
+// 若执行记录已处于终态或心跳来自过期 attempt，幂等返回 ignored_stale 且绝不回退状态；
+// 基于 accepted_at 检查最大总存活时长上限，超限返回 ErrStateConflict，避免僵尸任务无限续命。
+func (s *Store) ExtendAcceptedLease(ctx context.Context, p ExtendLeaseParams) (ExtendLeaseResult, error) {
+	if s == nil || s.pool == nil {
+		return ExtendLeaseResult{}, errors.New("scheduler: 存储未初始化")
+	}
+	p.RunID = strings.TrimSpace(p.RunID)
+	p.ProjectID = strings.TrimSpace(p.ProjectID)
+	if p.RunID == "" || p.ProjectID == "" || p.Attempt <= 0 {
+		return ExtendLeaseResult{}, errors.New("scheduler: 心跳续租缺少合法的 run_id、project_id 或 attempt")
+	}
+
+	var result ExtendLeaseResult
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		run, err := scanJobRun(tx.QueryRow(ctx, `
+SELECT id, run_id, parent_run_id, project_id, job_key, idempotency_key,
+  status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
+  callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
+  finished_at, accepted_expire_policy, accepted_at, created_at, updated_at
+FROM job_runs
+WHERE run_id = $1
+FOR UPDATE
+`, p.RunID))
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("scheduler: 心跳续租执行记录不存在: %w", ErrNotFound)
+			}
+			return fmt.Errorf("scheduler: 查询心跳续租执行记录失败: %w", err)
+		}
+		if run.ProjectID != p.ProjectID {
+			return fmt.Errorf("scheduler: 心跳续租项目归属与执行记录不一致: %w", ErrForbidden)
+		}
+		if !VerifyCallbackToken(p.CallbackToken, run.CallbackTokenHash) {
+			return fmt.Errorf("scheduler: 心跳续租令牌校验失败: %w", ErrUnauthorized)
+		}
+
+		result = ExtendLeaseResult{
+			RunID:          run.RunID,
+			ProjectID:      run.ProjectID,
+			JobKey:         run.JobKey,
+			TraceID:        run.TraceID,
+			Attempt:        p.Attempt,
+			CurrentAttempt: run.Attempt,
+			RunStatus:      run.Status,
+			LeaseUntil:     run.LeaseUntil,
+		}
+
+		// 过期 attempt 心跳幂等忽略，严禁回退或修改当前状态。
+		if p.Attempt < run.Attempt {
+			result.Outcome = LeaseExtendResultIgnoredStale
+			return nil
+		}
+		if p.Attempt > run.Attempt {
+			return fmt.Errorf("scheduler: 心跳续租 attempt 超前于当前执行记录: %w", ErrStateConflict)
+		}
+		if run.Status != RunStatusAccepted {
+			result.Outcome = LeaseExtendResultIgnoredStale
+			return nil
+		}
+
+		acceptedLeaseTTLSec := 0
+		var defTTL int
+		defErr := tx.QueryRow(ctx, `
+SELECT accepted_lease_ttl_sec
+FROM job_definitions
+WHERE project_id = $1 AND job_key = $2
+`, run.ProjectID, run.JobKey).Scan(&defTTL)
+		if defErr == nil && defTTL > 0 {
+			acceptedLeaseTTLSec = defTTL
+		} else if defErr != nil && !errors.Is(defErr, pgx.ErrNoRows) {
+			return fmt.Errorf("scheduler: 查询任务定义受理租约时长失败: %w", defErr)
+		}
+		if acceptedLeaseTTLSec <= 0 {
+			acceptedLeaseTTLSec = int(DefaultAcceptedLeaseTTL / time.Second)
+		}
+
+		maxLifetime := AcceptedLeaseMaxLifetime(acceptedLeaseTTLSec)
+		extendSeconds := clampExtendSeconds(p.ExtendSeconds, acceptedLeaseTTLSec)
+
+		// 基于 accepted_at 检查总存活时长上限：以 PostgreSQL 当前时间计算已存活时长，
+		// 避免多节点时钟偏移；已存活时长 + 本次续租步长超过上限则拒绝续命。
+		var aliveSeconds float64
+		clockErr := tx.QueryRow(ctx, `
+SELECT COALESCE(EXTRACT(EPOCH FROM (NOW() - $1::timestamptz)), 0)
+`, timePtrArg(run.AcceptedAt)).Scan(&aliveSeconds)
+		if clockErr != nil {
+			return fmt.Errorf("scheduler: 计算异步任务存活时长失败: %w", clockErr)
+		}
+		if aliveSeconds < 0 {
+			aliveSeconds = 0
+		}
+		if time.Duration(aliveSeconds*float64(time.Second))+time.Duration(extendSeconds)*time.Second > maxLifetime {
+			return fmt.Errorf("scheduler: 异步任务总存活时长超过心跳续租上限: %w", ErrStateConflict)
+		}
+
+		var leaseUntil time.Time
+		updateErr := tx.QueryRow(ctx, `
+UPDATE job_runs
+SET lease_until = NOW() + make_interval(secs => $4),
+    last_error = CASE WHEN $5 = '' THEN last_error ELSE $5 END,
+    updated_at = NOW()
+WHERE run_id = $1
+  AND project_id = $2
+  AND attempt = $3
+  AND status = 'ACCEPTED'
+RETURNING lease_until
+`, run.RunID, p.ProjectID, p.Attempt, extendSeconds,
+			truncateUTF8(p.ProgressMessage, MaxHeartbeatProgressBytes),
+		).Scan(&leaseUntil)
+		if updateErr != nil {
+			if errors.Is(updateErr, pgx.ErrNoRows) {
+				result.Outcome = LeaseExtendResultIgnoredStale
+				return nil
+			}
+			return fmt.Errorf("scheduler: 延长异步受理租约失败: %w", updateErr)
+		}
+
+		leaseUTC := leaseUntil.UTC()
+		result.LeaseUntil = &leaseUTC
+		result.RunStatus = RunStatusAccepted
+		result.Outcome = LeaseExtendResultExtended
+		return nil
+	})
+	if err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
 // ReclaimExpiredLeases 按默认退避策略回收到期租约，返回本次实际处理的记录数。
 func (s *Store) ReclaimExpiredLeases(ctx context.Context, limit int) (int, error) {
 	return s.ReclaimExpiredLeasesWithPolicy(ctx, limit, DefaultBackoffPolicy())
@@ -1372,7 +1722,12 @@ func (s *Store) ReclaimExpiredLeases(ctx context.Context, limit int) (int, error
 // ReclaimExpiredLeasesWithPolicy 使用指定退避策略回收 DISPATCHING 与 ACCEPTED 到期租约。
 //
 // 事务内通过 FOR UPDATE SKIP LOCKED 锁定候选记录，再用 UPDATE ... RETURNING 原子流转状态：
-// attempt 未达上限退回 RETRY_WAIT，否则转入 DEAD，并同步将对应 job_attempts 记为 LEASE_EXPIRED。
+//   - DISPATCHING 过期：attempt 未达上限退回 RETRY_WAIT，否则转入 DEAD；
+//   - ACCEPTED 过期：若 accepted_expire_policy = DEAD（默认），无论 attempt 是否小于 max_retries
+//     直接转入 DEAD（不自动起新 attempt）；仅当 accepted_expire_policy = RETRY 时才按 attempt < max_retries
+//     退回 RETRY_WAIT，否则转入 DEAD。
+//
+// 同步将对应 job_attempts 记为 LEASE_EXPIRED，并在同一 pgx.Tx 内原子入队 River 告警事件。
 func (s *Store) ReclaimExpiredLeasesWithPolicy(ctx context.Context, limit int, policy BackoffPolicy) (int, error) {
 	if s == nil || s.pool == nil {
 		return 0, errors.New("scheduler: 存储未初始化")
@@ -1387,7 +1742,7 @@ func (s *Store) ReclaimExpiredLeasesWithPolicy(ctx context.Context, limit int, p
 SELECT id, run_id, parent_run_id, project_id, job_key, idempotency_key,
   status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
   callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
-  finished_at, created_at, updated_at
+  finished_at, accepted_expire_policy, accepted_at, created_at, updated_at
 FROM job_runs
 WHERE status IN ('DISPATCHING', 'ACCEPTED')
   AND lease_until IS NOT NULL
@@ -1416,13 +1771,19 @@ FOR UPDATE SKIP LOCKED
 
 		for i := range expired {
 			run := expired[i]
+			allowRetry := run.Status == RunStatusDispatching
+			if run.Status == RunStatusAccepted {
+				// 仅显式配置 RETRY 策略的 ACCEPTED 实例才允许自动重试，默认 DEAD 直接转入死信。
+				allowRetry = run.AcceptedExpirePolicy == AcceptedExpirePolicyRetry
+			}
+
 			var (
 				newStatus     string
 				retryDelaySec *float64
 				finishedAt    *time.Time
 				errorReason   string
 			)
-			if run.Attempt < run.MaxRetries {
+			if allowRetry && run.Attempt < run.MaxRetries {
 				delay := policy.Delay(run.Attempt)
 				if delay < 0 {
 					delay = 0
@@ -1435,7 +1796,11 @@ FOR UPDATE SKIP LOCKED
 				finish := now
 				newStatus = RunStatusDead
 				finishedAt = &finish
-				errorReason = fmt.Sprintf("租约超时且已达最大尝试次数（%s）", run.Status)
+				if run.Status == RunStatusAccepted && run.AcceptedExpirePolicy != AcceptedExpirePolicyRetry {
+					errorReason = "异步回调超时，按策略直接转入死信（ACCEPTED）"
+				} else {
+					errorReason = fmt.Sprintf("租约超时且已达最大尝试次数（%s）", run.Status)
+				}
 			}
 
 			var updatedID int64
@@ -1543,20 +1908,24 @@ func (s *Store) CreateManualRun(ctx context.Context, p CreateManualRunParams) (J
 	if err != nil {
 		return JobRun{}, err
 	}
+	expirePolicy, err := normalizeAcceptedExpirePolicy(def.AcceptedExpirePolicy)
+	if err != nil {
+		return JobRun{}, err
+	}
 
 	run, err := scanJobRun(s.pool.QueryRow(ctx, `
 INSERT INTO job_runs (
   run_id, parent_run_id, project_id, job_key, idempotency_key, status, attempt,
-  max_retries, scheduled_at, next_run_at, payload, trace_id, is_replay
+  max_retries, scheduled_at, next_run_at, payload, trace_id, is_replay, accepted_expire_policy
 )
-VALUES ($1, $2, $3, $4, $5, 'PENDING', 0, $6, $7, $7, $8, $9, $10)
+VALUES ($1, $2, $3, $4, $5, 'PENDING', 0, $6, $7, $7, $8, $9, $10, $11)
 RETURNING id, run_id, parent_run_id, project_id, job_key, idempotency_key,
   status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
   callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
-  finished_at, created_at, updated_at
+  finished_at, accepted_expire_policy, accepted_at, created_at, updated_at
 `,
 		runID, stringPtrArg(p.ParentRunID), p.ProjectID, p.JobKey, idempotencyKey,
-		def.MaxRetries, scheduledAt, string(payload), traceID, p.IsReplay,
+		def.MaxRetries, scheduledAt, string(payload), traceID, p.IsReplay, expirePolicy,
 	))
 	if err != nil {
 		return JobRun{}, mapWriteError("scheduler: 创建手动执行记录失败", err)
@@ -1582,7 +1951,7 @@ func (s *Store) ReplayDeadRun(ctx context.Context, runID string) (JobRun, error)
 SELECT id, run_id, parent_run_id, project_id, job_key, idempotency_key,
   status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
   callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
-  finished_at, created_at, updated_at
+  finished_at, accepted_expire_policy, accepted_at, created_at, updated_at
 FROM job_runs
 WHERE run_id = $1
 FOR UPDATE
@@ -1607,19 +1976,34 @@ FOR UPDATE
 		}
 		idempotencyKey := fmt.Sprintf("%s:%s:replay:%s", original.ProjectID, original.JobKey, newRunID)
 		traceID := observability.NewTraceID()
+		// 优先快照当前任务定义的最新策略；任务定义已不存在时回退沿用原执行记录的策略。
+		expirePolicy := original.AcceptedExpirePolicy
+		if latestDef, defErr := scanJobDefinition(tx.QueryRow(ctx, `
+SELECT id, project_id, job_key, name, target_path, http_method, schedule_type,
+  cron_expr, timezone, payload, max_retries, allow_async, dispatch_lease_ttl_sec,
+  accepted_lease_ttl_sec, accepted_expire_policy, status, next_trigger_at, created_at, updated_at
+FROM job_definitions
+WHERE project_id = $1 AND job_key = $2
+`, original.ProjectID, original.JobKey)); defErr == nil {
+			expirePolicy = latestDef.AcceptedExpirePolicy
+		}
+		expirePolicy, policyErr := normalizeAcceptedExpirePolicy(expirePolicy)
+		if policyErr != nil {
+			return policyErr
+		}
 
 		replayed, err = scanJobRun(tx.QueryRow(ctx, `
 INSERT INTO job_runs (
   run_id, parent_run_id, project_id, job_key, idempotency_key, status, attempt,
-  max_retries, scheduled_at, next_run_at, payload, trace_id, is_replay
+  max_retries, scheduled_at, next_run_at, payload, trace_id, is_replay, accepted_expire_policy
 )
-VALUES ($1, $2, $3, $4, $5, 'PENDING', 0, $6, NOW(), NOW(), $7, $8, TRUE)
+VALUES ($1, $2, $3, $4, $5, 'PENDING', 0, $6, NOW(), NOW(), $7, $8, TRUE, $9)
 RETURNING id, run_id, parent_run_id, project_id, job_key, idempotency_key,
   status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
   callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
-  finished_at, created_at, updated_at
+  finished_at, accepted_expire_policy, accepted_at, created_at, updated_at
 `, newRunID, original.RunID, original.ProjectID, original.JobKey, idempotencyKey,
-			original.MaxRetries, string(payload), traceID))
+			original.MaxRetries, string(payload), traceID, expirePolicy))
 		if err != nil {
 			return mapWriteError("scheduler: 创建重放执行记录失败", err)
 		}
@@ -1707,7 +2091,7 @@ func (s *Store) GetRunByRunID(ctx context.Context, runID string) (JobRun, error)
 SELECT id, run_id, parent_run_id, project_id, job_key, idempotency_key,
   status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
   callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
-  finished_at, created_at, updated_at
+  finished_at, accepted_expire_policy, accepted_at, created_at, updated_at
 FROM job_runs
 WHERE run_id = $1
 `, runID))

@@ -447,19 +447,20 @@ func TestStoreIntegrationReclaimExpiredLeases(t *testing.T) {
 		t.Fatalf("创建接入点失败: %v", err)
 	}
 
-	createDef := func(jobKey string, maxRetries int) {
+	createDef := func(jobKey string, maxRetries int, expirePolicy string) {
 		t.Helper()
 		if _, err := store.CreateJobDefinition(ctx, CreateJobDefinitionParams{
-			ProjectID:           projectID,
-			JobKey:              jobKey,
-			Name:                jobKey,
-			TargetPath:          "/jobs/async",
-			HTTPMethod:          HTTPMethodPost,
-			ScheduleType:        ScheduleTypeManual,
-			MaxRetries:          maxRetries,
-			AllowAsync:          true,
-			DispatchLeaseTTLSec: 10,
-			AcceptedLeaseTTLSec: 60,
+			ProjectID:            projectID,
+			JobKey:               jobKey,
+			Name:                 jobKey,
+			TargetPath:           "/jobs/async",
+			HTTPMethod:           HTTPMethodPost,
+			ScheduleType:         ScheduleTypeManual,
+			MaxRetries:           maxRetries,
+			AllowAsync:           true,
+			DispatchLeaseTTLSec:  10,
+			AcceptedLeaseTTLSec:  60,
+			AcceptedExpirePolicy: expirePolicy,
 		}); err != nil {
 			t.Fatalf("创建任务定义 %s 失败: %v", jobKey, err)
 		}
@@ -491,15 +492,16 @@ WHERE run_id = $1
 		}
 	}
 
-	createDef("reclaim-dispatching-retry", 3)
+	createDef("reclaim-dispatching-retry", 3, "")
 	dispRetry := createClaimedRun("reclaim-dispatching-retry")
 	expireLease(dispRetry.RunID)
 
-	createDef("reclaim-dispatching-dead", 1)
+	createDef("reclaim-dispatching-dead", 1, "")
 	dispDead := createClaimedRun("reclaim-dispatching-dead")
 	expireLease(dispDead.RunID)
 
-	createDef("reclaim-accepted-retry", 3)
+	// ACCEPTED 过期仅在显式配置 RETRY 策略时退回 RETRY_WAIT。
+	createDef("reclaim-accepted-retry", 3, AcceptedExpirePolicyRetry)
 	accRetry := createClaimedRun("reclaim-accepted-retry")
 	if err := store.MarkAccepted(ctx, accRetry.RunID, accRetry.Attempt, 202,
 		HashCallbackToken("token-retry"), time.Minute); err != nil {
@@ -509,7 +511,7 @@ WHERE run_id = $1
 		t.Fatalf("模拟 ACCEPTED 租约过期失败: %v", err)
 	}
 
-	createDef("reclaim-accepted-dead", 1)
+	createDef("reclaim-accepted-dead", 1, "")
 	accDead := createClaimedRun("reclaim-accepted-dead")
 	if err := store.MarkAccepted(ctx, accDead.RunID, accDead.Attempt, 202,
 		HashCallbackToken("token-dead"), time.Minute); err != nil {
@@ -519,7 +521,18 @@ WHERE run_id = $1
 		t.Fatalf("模拟 ACCEPTED 租约过期失败: %v", err)
 	}
 
-	createDef("reclaim-not-expired", 3)
+	// 默认 DEAD 策略：即使 attempt < max_retries 也直接转入 DEAD，不自动起新 attempt。
+	createDef("reclaim-accepted-default-dead", 3, "")
+	accDefaultDead := createClaimedRun("reclaim-accepted-default-dead")
+	if err := store.MarkAccepted(ctx, accDefaultDead.RunID, accDefaultDead.Attempt, 202,
+		HashCallbackToken("token-default-dead"), time.Minute); err != nil {
+		t.Fatalf("推进 ACCEPTED 失败: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE job_runs SET lease_until = NOW() - INTERVAL '1 second' WHERE run_id = $1`, accDefaultDead.RunID); err != nil {
+		t.Fatalf("模拟 ACCEPTED 租约过期失败: %v", err)
+	}
+
+	createDef("reclaim-not-expired", 3, "")
 	notExpired := createClaimedRun("reclaim-not-expired")
 	if err := store.MarkAccepted(ctx, notExpired.RunID, notExpired.Attempt, 202,
 		HashCallbackToken("token-future"), time.Hour); err != nil {
@@ -532,8 +545,8 @@ WHERE run_id = $1
 	if err != nil {
 		t.Fatalf("ReclaimExpiredLeasesWithPolicy 返回错误: %v", err)
 	}
-	if reclaimed < 4 {
-		t.Fatalf("回收数量 = %d，期望至少 4", reclaimed)
+	if reclaimed < 5 {
+		t.Fatalf("回收数量 = %d，期望至少 5", reclaimed)
 	}
 
 	for _, tc := range []struct {
@@ -543,8 +556,9 @@ WHERE run_id = $1
 	}{
 		{name: "DISPATCHING 未超限", runID: dispRetry.RunID, wantState: RunStatusRetryWait},
 		{name: "DISPATCHING 超限", runID: dispDead.RunID, wantState: RunStatusDead},
-		{name: "ACCEPTED 未超限", runID: accRetry.RunID, wantState: RunStatusRetryWait},
-		{name: "ACCEPTED 超限", runID: accDead.RunID, wantState: RunStatusDead},
+		{name: "ACCEPTED RETRY 未超限", runID: accRetry.RunID, wantState: RunStatusRetryWait},
+		{name: "ACCEPTED RETRY 超限", runID: accDead.RunID, wantState: RunStatusDead},
+		{name: "ACCEPTED 默认 DEAD 未超限仍直接死信", runID: accDefaultDead.RunID, wantState: RunStatusDead},
 	} {
 		run, getErr := store.GetRunByRunID(ctx, tc.runID)
 		if getErr != nil {
