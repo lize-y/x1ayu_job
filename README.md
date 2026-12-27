@@ -97,6 +97,8 @@ x1ayu_job/
 - `SCHEDULER_PLAN_BATCH_SIZE`（默认 `50`）：单次规划生成上限。
 - `SCHEDULER_CLAIM_BATCH_SIZE`（默认 `20`）：单次抢占上限。
 - `SCHEDULER_CONCURRENCY`（默认 `8`）：并发下发有界池大小。
+- `SCHEDULER_RECLAIM_INTERVAL`（默认 `5s`）：两阶段租约过期回收扫描间隔。
+- `SCHEDULER_RECLAIM_BATCH_SIZE`（默认 `20`）：单次租约过期回收上限。
 - `SCHEDULER_CALLBACK_BASE_URL`（默认空）：异步任务回调入口前缀，例如 `http://127.0.0.1:8080/api/v1/callbacks/runs`。
 
 本地启动示例：

@@ -20,6 +20,8 @@ func TestFromEnv(t *testing.T) {
 	t.Setenv("SCHEDULER_POLL_INTERVAL", "")
 	t.Setenv("SCHEDULER_PLAN_BATCH_SIZE", "")
 	t.Setenv("SCHEDULER_CLAIM_BATCH_SIZE", "")
+	t.Setenv("SCHEDULER_RECLAIM_INTERVAL", "")
+	t.Setenv("SCHEDULER_RECLAIM_BATCH_SIZE", "")
 	t.Setenv("SCHEDULER_CONCURRENCY", "")
 	t.Setenv("SCHEDULER_CALLBACK_BASE_URL", "")
 	t.Setenv("APP_ENV", "")
@@ -54,6 +56,10 @@ func TestFromEnv(t *testing.T) {
 		t.Fatalf("调度器默认批量参数异常: plan=%d claim=%d concurrency=%d",
 			cfg.SchedulerPlanBatchSize, cfg.SchedulerClaimBatchSize, cfg.SchedulerConcurrency)
 	}
+	if cfg.SchedulerReclaimInterval != 5*time.Second || cfg.SchedulerReclaimBatchSize != 20 {
+		t.Fatalf("调度器租约回收默认参数异常: interval=%v batch=%d",
+			cfg.SchedulerReclaimInterval, cfg.SchedulerReclaimBatchSize)
+	}
 	if cfg.SchedulerCallbackBaseURL != "" {
 		t.Fatalf("SchedulerCallbackBaseURL = %q，期望为空", cfg.SchedulerCallbackBaseURL)
 	}
@@ -80,6 +86,8 @@ func TestFromEnvCustomValues(t *testing.T) {
 	t.Setenv("SCHEDULER_POLL_INTERVAL", "250ms")
 	t.Setenv("SCHEDULER_PLAN_BATCH_SIZE", "100")
 	t.Setenv("SCHEDULER_CLAIM_BATCH_SIZE", "30")
+	t.Setenv("SCHEDULER_RECLAIM_INTERVAL", "2s")
+	t.Setenv("SCHEDULER_RECLAIM_BATCH_SIZE", "15")
 	t.Setenv("SCHEDULER_CONCURRENCY", "12")
 	t.Setenv("SCHEDULER_CALLBACK_BASE_URL", "http://127.0.0.1:8080/api/v1/callbacks/runs")
 	t.Setenv("APP_ENV", "PROD")
@@ -114,6 +122,10 @@ func TestFromEnvCustomValues(t *testing.T) {
 		t.Fatalf("调度器批量参数解析异常: plan=%d claim=%d concurrency=%d",
 			cfg.SchedulerPlanBatchSize, cfg.SchedulerClaimBatchSize, cfg.SchedulerConcurrency)
 	}
+	if cfg.SchedulerReclaimInterval != 2*time.Second || cfg.SchedulerReclaimBatchSize != 15 {
+		t.Fatalf("调度器租约回收参数解析异常: interval=%v batch=%d",
+			cfg.SchedulerReclaimInterval, cfg.SchedulerReclaimBatchSize)
+	}
 	if cfg.SchedulerCallbackBaseURL != "http://127.0.0.1:8080/api/v1/callbacks/runs" {
 		t.Fatalf("SchedulerCallbackBaseURL = %q", cfg.SchedulerCallbackBaseURL)
 	}
@@ -146,6 +158,9 @@ func TestFromEnvErrors(t *testing.T) {
 		{name: "SCHEDULER_POLL_INTERVAL 非正数", key: "SCHEDULER_POLL_INTERVAL", value: "-500ms", setDB: true},
 		{name: "SCHEDULER_PLAN_BATCH_SIZE 非法", key: "SCHEDULER_PLAN_BATCH_SIZE", value: "many", setDB: true},
 		{name: "SCHEDULER_CLAIM_BATCH_SIZE 非正数", key: "SCHEDULER_CLAIM_BATCH_SIZE", value: "0", setDB: true},
+		{name: "SCHEDULER_RECLAIM_INTERVAL 非法", key: "SCHEDULER_RECLAIM_INTERVAL", value: "abc", setDB: true},
+		{name: "SCHEDULER_RECLAIM_INTERVAL 非正数", key: "SCHEDULER_RECLAIM_INTERVAL", value: "0s", setDB: true},
+		{name: "SCHEDULER_RECLAIM_BATCH_SIZE 非正数", key: "SCHEDULER_RECLAIM_BATCH_SIZE", value: "0", setDB: true},
 		{name: "SCHEDULER_CONCURRENCY 非正数", key: "SCHEDULER_CONCURRENCY", value: "-1", setDB: true},
 		{name: "DEFAULT_LANG 非法", key: "DEFAULT_LANG", value: "fr-FR", setDB: true},
 		{name: "DINGTALK_TIMEOUT 非法", key: "DINGTALK_TIMEOUT", value: "abc", setDB: true},

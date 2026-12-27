@@ -89,6 +89,32 @@ type fakeSchedulerAPI struct {
 	createManualRunInput scheduler.CreateManualRunParams
 	createManualRunRes   scheduler.JobRun
 	createManualRunErr   error
+
+	applyCallbackCalls int
+	applyCallbackInput scheduler.CallbackParams
+	applyCallbackRes   scheduler.CallbackResult
+	applyCallbackErr   error
+}
+
+func (f *fakeSchedulerAPI) ApplyCallback(_ context.Context, p scheduler.CallbackParams) (scheduler.CallbackResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.applyCallbackCalls++
+	f.applyCallbackInput = p
+	if f.applyCallbackErr != nil {
+		return scheduler.CallbackResult{}, f.applyCallbackErr
+	}
+	if f.applyCallbackRes.Outcome != "" {
+		return f.applyCallbackRes, nil
+	}
+	return scheduler.CallbackResult{
+		Outcome:   scheduler.CallbackResultSucceeded,
+		RunID:     p.RunID,
+		ProjectID: p.ProjectID,
+		JobKey:    "close-order",
+		Attempt:   p.Attempt,
+		RunStatus: scheduler.RunStatusSucceeded,
+	}, nil
 }
 
 func (f *fakeSchedulerAPI) CreateEndpoint(_ context.Context, p scheduler.CreateEndpointParams) (scheduler.ProjectEndpoint, error) {

@@ -18,6 +18,15 @@ const (
 	RunStatusCanceled    = "CANCELED"
 )
 
+// 异步回调处理结果枚举，用于返回给 HTTP 回调入口记录与响应。
+const (
+	CallbackResultSucceeded        = "succeeded"
+	CallbackResultRetryScheduled   = "retry_scheduled"
+	CallbackResultDead             = "dead"
+	CallbackResultIgnoredStale     = "ignored_stale_attempt"
+	CallbackResultAlreadyFinalized = "already_finalized"
+)
+
 // job_attempts 投递结果枚举，与 migrations/00002_init_scheduler_tables.sql 的 CHECK 约束一致。
 const (
 	AttemptOutcomeSent         = "SENT"
@@ -58,6 +67,10 @@ var (
 	ErrDuplicate = errors.New("scheduler: 记录已存在")
 	// ErrStateConflict 表示当前状态或 attempt 不满足条件更新要求。
 	ErrStateConflict = errors.New("scheduler: 执行记录状态或尝试序号不匹配")
+	// ErrUnauthorized 表示回调令牌与落库哈希不匹配。
+	ErrUnauthorized = errors.New("scheduler: 回调令牌无效")
+	// ErrForbidden 表示回调声明的项目归属与执行记录不一致。
+	ErrForbidden = errors.New("scheduler: 回调项目归属不匹配")
 )
 
 // ProjectEndpoint 表示接入项目及其双 Key HMAC 签名配置。
@@ -152,6 +165,33 @@ type AttemptRecord struct {
 	ErrorMessage    string
 	DispatchedAt    time.Time
 	CallbackAt      *time.Time
+}
+
+// CallbackParams 表示异步回调入口提交的一次执行结果回报。
+type CallbackParams struct {
+	RunID         string
+	ProjectID     string
+	CallbackToken string
+	Attempt       int
+	Status        string
+	Code          string
+	Message       string
+	Retryable     *bool
+	FinishedAt    time.Time
+	// Backoff 为失败回调触发重试时使用的退避策略，零值使用默认策略。
+	Backoff BackoffPolicy
+}
+
+// CallbackResult 表示一次异步回调的处理结果与关联上下文。
+type CallbackResult struct {
+	Outcome        string
+	RunID          string
+	ProjectID      string
+	JobKey         string
+	TraceID        string
+	Attempt        int
+	CurrentAttempt int
+	RunStatus      string
 }
 
 // CreateEndpointParams 表示创建接入点的输入参数。

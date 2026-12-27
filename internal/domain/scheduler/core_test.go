@@ -240,6 +240,12 @@ func TestIDsAndTruncation(t *testing.T) {
 	if HashCallbackToken(otherToken) == hashed {
 		t.Fatalf("不同令牌不应得到相同哈希")
 	}
+	if !VerifyCallbackToken(token, hashed) {
+		t.Fatal("合法回调令牌应通过校验")
+	}
+	if VerifyCallbackToken(otherToken, hashed) || VerifyCallbackToken(token, "") || VerifyCallbackToken("", hashed) {
+		t.Fatal("非法或缺失回调令牌不应通过校验")
+	}
 
 	raw := "ab\x00中文字符串"
 	sanitized := sanitizeText(raw)

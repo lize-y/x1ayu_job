@@ -49,6 +49,10 @@ type Config struct {
 	SchedulerPlanBatchSize int
 	// SchedulerClaimBatchSize 为单次抢占的执行记录上限。
 	SchedulerClaimBatchSize int
+	// SchedulerReclaimInterval 为租约过期回收循环间隔。
+	SchedulerReclaimInterval time.Duration
+	// SchedulerReclaimBatchSize 为单次租约回收上限。
+	SchedulerReclaimBatchSize int
 	// SchedulerConcurrency 为并发下发任务的有界并发池大小。
 	SchedulerConcurrency int
 	// SchedulerCallbackBaseURL 为异步任务回调入口前缀，为空时不支持异步回调。
@@ -68,21 +72,23 @@ type Config struct {
 // FromEnv 从环境变量读取配置并返回校验后的结果。
 func FromEnv() (Config, error) {
 	cfg := Config{
-		RunMode:                 envOrDefault("RUN_MODE", RunModeAll),
-		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8080"),
-		DatabaseURL:             strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		SessionTTL:              24 * time.Hour,
-		AdminInitUser:           envOrDefault("ADMIN_INIT_USER", "admin"),
-		AdminInitPassword:       os.Getenv("ADMIN_INIT_PASSWORD"),
-		LogLevel:                slog.LevelInfo,
-		SchedulerPlanInterval:   time.Second,
-		SchedulerPollInterval:   500 * time.Millisecond,
-		SchedulerPlanBatchSize:  50,
-		SchedulerClaimBatchSize: 20,
-		SchedulerConcurrency:    8,
-		AppEnv:                  envOrDefault("APP_ENV", "dev"),
-		DefaultLang:             envOrDefault("DEFAULT_LANG", "zh-CN"),
-		DingTalkTimeout:         5 * time.Second,
+		RunMode:                   envOrDefault("RUN_MODE", RunModeAll),
+		HTTPAddr:                  envOrDefault("HTTP_ADDR", ":8080"),
+		DatabaseURL:               strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		SessionTTL:                24 * time.Hour,
+		AdminInitUser:             envOrDefault("ADMIN_INIT_USER", "admin"),
+		AdminInitPassword:         os.Getenv("ADMIN_INIT_PASSWORD"),
+		LogLevel:                  slog.LevelInfo,
+		SchedulerPlanInterval:     time.Second,
+		SchedulerPollInterval:     500 * time.Millisecond,
+		SchedulerPlanBatchSize:    50,
+		SchedulerClaimBatchSize:   20,
+		SchedulerReclaimInterval:  5 * time.Second,
+		SchedulerReclaimBatchSize: 20,
+		SchedulerConcurrency:      8,
+		AppEnv:                    envOrDefault("APP_ENV", "dev"),
+		DefaultLang:               envOrDefault("DEFAULT_LANG", "zh-CN"),
+		DingTalkTimeout:           5 * time.Second,
 	}
 
 	if cfg.DatabaseURL == "" {
@@ -169,6 +175,22 @@ func FromEnv() (Config, error) {
 			return Config{}, err
 		}
 		cfg.SchedulerConcurrency = concurrency
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("SCHEDULER_RECLAIM_INTERVAL")); raw != "" {
+		interval, err := parsePositiveDuration("SCHEDULER_RECLAIM_INTERVAL", raw)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.SchedulerReclaimInterval = interval
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("SCHEDULER_RECLAIM_BATCH_SIZE")); raw != "" {
+		size, err := parsePositiveInt("SCHEDULER_RECLAIM_BATCH_SIZE", raw)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.SchedulerReclaimBatchSize = size
 	}
 
 	cfg.SchedulerCallbackBaseURL = strings.TrimSpace(os.Getenv("SCHEDULER_CALLBACK_BASE_URL"))

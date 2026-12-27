@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lize-y/x1ayu_job/internal/platform/observability"
+	"github.com/lize-y/x1ayu_job/pkg/contract"
 )
 
 // Store 是基于 pgxpool 的调度核心 PostgreSQL 持久化实现，所有 SQL 均显式手写并参数化。
@@ -954,6 +955,297 @@ WHERE run_id = $1
   AND status = 'DISPATCHING'
 `, runID, attempt, httpStatus, errorMessage, finishedAt)
 	return ensureStateUpdated(tag, err, "推进死信状态")
+}
+
+// ApplyCallback 校验回调归属与令牌并按结果推进 ACCEPTED 状态机。
+//
+// 更新 SQL 强制同时匹配 run_id、project_id、attempt 与 status = 'ACCEPTED'，保证旧 attempt
+// 迟到回调与重复回调不会覆盖当前状态；事务内同步更新 job_attempts 留痕。
+func (s *Store) ApplyCallback(ctx context.Context, p CallbackParams) (CallbackResult, error) {
+	if s == nil || s.pool == nil {
+		return CallbackResult{}, errors.New("scheduler: 存储未初始化")
+	}
+	p.RunID = strings.TrimSpace(p.RunID)
+	p.ProjectID = strings.TrimSpace(p.ProjectID)
+	if p.RunID == "" || p.ProjectID == "" || p.Attempt <= 0 {
+		return CallbackResult{}, errors.New("scheduler: 回调缺少合法的 run_id、project_id 或 attempt")
+	}
+	if p.Status != contract.CallbackStatusSucceeded && p.Status != contract.CallbackStatusFailed {
+		return CallbackResult{}, errors.New("scheduler: 回调 status 仅允许 SUCCEEDED 或 FAILED")
+	}
+	finishedAt := p.FinishedAt
+	if finishedAt.IsZero() {
+		finishedAt = time.Now().UTC()
+	} else {
+		finishedAt = finishedAt.UTC()
+	}
+
+	var result CallbackResult
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		run, err := scanJobRun(tx.QueryRow(ctx, `
+SELECT id, run_id, parent_run_id, project_id, job_key, idempotency_key,
+  status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
+  callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
+  finished_at, created_at, updated_at
+FROM job_runs
+WHERE run_id = $1
+FOR UPDATE
+`, p.RunID))
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("scheduler: 回调执行记录不存在: %w", ErrNotFound)
+			}
+			return fmt.Errorf("scheduler: 查询回调执行记录失败: %w", err)
+		}
+		if run.ProjectID != p.ProjectID {
+			return fmt.Errorf("scheduler: 回调项目归属与执行记录不一致: %w", ErrForbidden)
+		}
+		if !VerifyCallbackToken(p.CallbackToken, run.CallbackTokenHash) {
+			return fmt.Errorf("scheduler: 回调令牌校验失败: %w", ErrUnauthorized)
+		}
+
+		result = CallbackResult{
+			RunID:          run.RunID,
+			ProjectID:      run.ProjectID,
+			JobKey:         run.JobKey,
+			TraceID:        run.TraceID,
+			Attempt:        p.Attempt,
+			CurrentAttempt: run.Attempt,
+			RunStatus:      run.Status,
+		}
+
+		if p.Attempt < run.Attempt {
+			result.Outcome = CallbackResultIgnoredStale
+			return nil
+		}
+		if p.Attempt > run.Attempt {
+			return fmt.Errorf("scheduler: 回调 attempt 超前于当前执行记录: %w", ErrStateConflict)
+		}
+		switch run.Status {
+		case RunStatusSucceeded, RunStatusDead, RunStatusCanceled:
+			result.Outcome = CallbackResultAlreadyFinalized
+			return nil
+		case RunStatusAccepted:
+		default:
+			result.Outcome = CallbackResultIgnoredStale
+			return nil
+		}
+
+		summary := callbackText(p.Message, p.Code)
+		errorMessage := ""
+		attemptOutcome := AttemptOutcomeSucceeded
+		newStatus := RunStatusSucceeded
+		var finishedAtArg *time.Time
+		var nextRunAtArg *time.Time
+
+		if p.Status == contract.CallbackStatusFailed {
+			errorMessage = callbackText(p.Message, p.Code)
+			retryable := true
+			if p.Retryable != nil {
+				retryable = *p.Retryable
+			}
+			if retryable && run.Attempt < run.MaxRetries {
+				delay := p.Backoff.Delay(run.Attempt)
+				nextRunAt := finishedAt.Add(delay)
+				newStatus = RunStatusRetryWait
+				attemptOutcome = AttemptOutcomeRetryableErr
+				nextRunAtArg = &nextRunAt
+			} else {
+				finished := finishedAt
+				newStatus = RunStatusDead
+				attemptOutcome = AttemptOutcomePermanentErr
+				finishedAtArg = &finished
+			}
+		} else {
+			finished := finishedAt
+			finishedAtArg = &finished
+		}
+
+		var updatedRunID string
+		updateErr := tx.QueryRow(ctx, `
+UPDATE job_runs
+SET status = $4,
+    last_error = $5,
+    next_run_at = COALESCE($6, next_run_at),
+    lease_until = NULL,
+    finished_at = $7,
+    updated_at = NOW()
+WHERE run_id = $1
+  AND project_id = $2
+  AND attempt = $3
+  AND status = 'ACCEPTED'
+RETURNING run_id
+`, run.RunID, p.ProjectID, p.Attempt, newStatus,
+			truncateUTF8(errorMessage, MaxErrorBytes), timePtrArg(nextRunAtArg), timePtrArg(finishedAtArg),
+		).Scan(&updatedRunID)
+		if updateErr != nil {
+			if errors.Is(updateErr, pgx.ErrNoRows) {
+				return fmt.Errorf("scheduler: 回调推进状态未匹配 ACCEPTED 记录: %w", ErrStateConflict)
+			}
+			return fmt.Errorf("scheduler: 回调推进状态失败: %w", updateErr)
+		}
+
+		if _, attemptErr := tx.Exec(ctx, `
+INSERT INTO job_attempts (
+  run_id, attempt, outcome, http_status, duration_ms, response_summary, error_message,
+  dispatched_at, callback_at
+)
+VALUES ($1, $2, $3, 0, 0, $4, $5, $6, $6)
+ON CONFLICT (run_id, attempt) DO UPDATE SET
+  outcome = EXCLUDED.outcome,
+  callback_at = EXCLUDED.callback_at,
+  response_summary = EXCLUDED.response_summary,
+  error_message = EXCLUDED.error_message
+`, run.RunID, p.Attempt, attemptOutcome,
+			truncateUTF8(summary, MaxResponseSummaryBytes),
+			truncateUTF8(errorMessage, MaxErrorBytes),
+			finishedAt,
+		); attemptErr != nil {
+			return fmt.Errorf("scheduler: 更新回调投递留痕失败: %w", attemptErr)
+		}
+
+		result.RunStatus = newStatus
+		switch newStatus {
+		case RunStatusRetryWait:
+			result.Outcome = CallbackResultRetryScheduled
+		case RunStatusDead:
+			result.Outcome = CallbackResultDead
+		default:
+			result.Outcome = CallbackResultSucceeded
+		}
+		return nil
+	})
+	if err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func callbackText(primary, fallback string) string {
+	if strings.TrimSpace(primary) != "" {
+		return strings.TrimSpace(primary)
+	}
+	return strings.TrimSpace(fallback)
+}
+
+// ReclaimExpiredLeases 按默认退避策略回收到期租约，返回本次实际处理的记录数。
+func (s *Store) ReclaimExpiredLeases(ctx context.Context, limit int) (int, error) {
+	return s.ReclaimExpiredLeasesWithPolicy(ctx, limit, DefaultBackoffPolicy())
+}
+
+// ReclaimExpiredLeasesWithPolicy 使用指定退避策略回收 DISPATCHING 与 ACCEPTED 到期租约。
+//
+// 事务内通过 FOR UPDATE SKIP LOCKED 锁定候选记录，再用 UPDATE ... RETURNING 原子流转状态：
+// attempt 未达上限退回 RETRY_WAIT，否则转入 DEAD，并同步将对应 job_attempts 记为 LEASE_EXPIRED。
+func (s *Store) ReclaimExpiredLeasesWithPolicy(ctx context.Context, limit int, policy BackoffPolicy) (int, error) {
+	if s == nil || s.pool == nil {
+		return 0, errors.New("scheduler: 存储未初始化")
+	}
+	if limit <= 0 {
+		return 0, nil
+	}
+	now := time.Now().UTC()
+	reclaimed := 0
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+SELECT id, run_id, parent_run_id, project_id, job_key, idempotency_key,
+  status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
+  callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
+  finished_at, created_at, updated_at
+FROM job_runs
+WHERE status IN ('DISPATCHING', 'ACCEPTED')
+  AND lease_until IS NOT NULL
+  AND lease_until <= NOW()
+ORDER BY lease_until ASC, id ASC
+LIMIT $1
+FOR UPDATE SKIP LOCKED
+`, limit)
+		if err != nil {
+			return fmt.Errorf("scheduler: 扫描过期租约记录失败: %w", err)
+		}
+		expired := make([]JobRun, 0, limit)
+		for rows.Next() {
+			run, scanErr := scanJobRun(rows)
+			if scanErr != nil {
+				rows.Close()
+				return fmt.Errorf("scheduler: 扫描过期租约记录失败: %w", scanErr)
+			}
+			expired = append(expired, run)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("scheduler: 遍历过期租约记录失败: %w", err)
+		}
+		rows.Close()
+
+		for i := range expired {
+			run := expired[i]
+			var (
+				newStatus   string
+				nextRunAt   *time.Time
+				finishedAt  *time.Time
+				errorReason string
+			)
+			if run.Attempt < run.MaxRetries {
+				delay := policy.Delay(run.Attempt)
+				next := now.Add(delay)
+				newStatus = RunStatusRetryWait
+				nextRunAt = &next
+				errorReason = fmt.Sprintf("租约超时回收（%s）", run.Status)
+			} else {
+				finish := now
+				newStatus = RunStatusDead
+				finishedAt = &finish
+				errorReason = fmt.Sprintf("租约超时且已达最大尝试次数（%s）", run.Status)
+			}
+
+			var updatedID int64
+			updateErr := tx.QueryRow(ctx, `
+UPDATE job_runs
+SET status = $2,
+    next_run_at = COALESCE($3, next_run_at),
+    lease_until = NULL,
+    last_error = $4,
+    finished_at = $5,
+    updated_at = NOW()
+WHERE id = $1
+  AND status = $6
+  AND lease_until IS NOT NULL
+  AND lease_until <= NOW()
+RETURNING id
+`, run.ID, newStatus, timePtrArg(nextRunAt),
+				truncateUTF8(errorReason, MaxErrorBytes), timePtrArg(finishedAt), run.Status,
+			).Scan(&updatedID)
+			if updateErr != nil {
+				if errors.Is(updateErr, pgx.ErrNoRows) {
+					continue
+				}
+				return fmt.Errorf("scheduler: 回收过期租约失败: %w", updateErr)
+			}
+
+			if _, attemptErr := tx.Exec(ctx, `
+INSERT INTO job_attempts (
+  run_id, attempt, outcome, http_status, duration_ms, response_summary, error_message,
+  dispatched_at, callback_at
+)
+VALUES ($1, $2, 'LEASE_EXPIRED', 0, 0, '', $3, $4, NULL)
+ON CONFLICT (run_id, attempt) DO UPDATE SET
+  outcome = 'LEASE_EXPIRED',
+  error_message = CASE
+    WHEN job_attempts.error_message = '' THEN EXCLUDED.error_message
+    ELSE job_attempts.error_message
+  END
+`, run.RunID, run.Attempt, truncateUTF8(errorReason, MaxErrorBytes), now); attemptErr != nil {
+				return fmt.Errorf("scheduler: 记录租约过期投递留痕失败: %w", attemptErr)
+			}
+			reclaimed++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return reclaimed, nil
 }
 
 // CreateManualRun 为手动触发或死信重放创建一条新的 PENDING job_runs 记录。

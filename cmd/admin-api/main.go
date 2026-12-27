@@ -132,14 +132,16 @@ func run() error {
 			return dispatchErr
 		}
 		runner, runnerErr := scheduler.NewRunner(scheduler.RunnerConfig{
-			Store:          schedulerStore,
-			Dispatcher:     dispatcher,
-			PlanInterval:   cfg.SchedulerPlanInterval,
-			PollInterval:   cfg.SchedulerPollInterval,
-			PlanBatchSize:  cfg.SchedulerPlanBatchSize,
-			ClaimBatchSize: cfg.SchedulerClaimBatchSize,
-			Concurrency:    cfg.SchedulerConcurrency,
-			Logger:         logger,
+			Store:            schedulerStore,
+			Dispatcher:       dispatcher,
+			PlanInterval:     cfg.SchedulerPlanInterval,
+			PollInterval:     cfg.SchedulerPollInterval,
+			PlanBatchSize:    cfg.SchedulerPlanBatchSize,
+			ClaimBatchSize:   cfg.SchedulerClaimBatchSize,
+			ReclaimInterval:  cfg.SchedulerReclaimInterval,
+			ReclaimBatchSize: cfg.SchedulerReclaimBatchSize,
+			Concurrency:      cfg.SchedulerConcurrency,
+			Logger:           logger,
 		})
 		if runnerErr != nil {
 			return runnerErr
@@ -161,6 +163,8 @@ func run() error {
 			slog.Duration("poll_interval", cfg.SchedulerPollInterval),
 			slog.Int("plan_batch_size", cfg.SchedulerPlanBatchSize),
 			slog.Int("claim_batch_size", cfg.SchedulerClaimBatchSize),
+			slog.Duration("reclaim_interval", cfg.SchedulerReclaimInterval),
+			slog.Int("reclaim_batch_size", cfg.SchedulerReclaimBatchSize),
 			slog.Int("concurrency", cfg.SchedulerConcurrency),
 		)
 	}
