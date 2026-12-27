@@ -28,25 +28,30 @@ type Renderer struct {
 // NewRenderer 从内嵌模板文件系统解析所有管理台页面模板。
 func NewRenderer() (*Renderer, error) {
 	funcs := template.FuncMap{
-		"hasID":           hasID,
-		"hasRoleID":       hasRoleID,
-		"pathEscape":      url.PathEscape,
-		"formatTime":      formatTime,
-		"formatTimePtr":   formatTimePtr,
-		"formatIntPtr":    formatIntPtr,
-		"formatStringPtr": formatStringPtr,
-		"t":               translate,
-		"statusPill":      statusPillClass,
-		"outcomePill":     outcomePillClass,
-		"assetURL":        assetURL,
-		"hasPerm":         hasPerm,
-		"hasAnyPerm":      hasAnyPerm,
-		"userInitial":     userInitial,
-		"langURL":         langURL,
-		"queryURL":        queryURL,
-		"urlQuery":        url.QueryEscape,
-		"runsURL":         runsURL,
-		"statusLabel":     statusLabel,
+		"hasID":            hasID,
+		"hasRoleID":        hasRoleID,
+		"pathEscape":       url.PathEscape,
+		"formatTime":       formatTime,
+		"formatTimePtr":    formatTimePtr,
+		"formatIntPtr":     formatIntPtr,
+		"formatStringPtr":  formatStringPtr,
+		"t":                translate,
+		"statusPill":       statusPillClass,
+		"outcomePill":      outcomePillClass,
+		"assetURL":         assetURL,
+		"hasPerm":          hasPerm,
+		"hasAnyPerm":       hasAnyPerm,
+		"userInitial":      userInitial,
+		"langURL":          langURL,
+		"queryURL":         queryURL,
+		"urlQuery":         url.QueryEscape,
+		"runsURL":          runsURL,
+		"statusLabel":      statusLabel,
+		"formatClock":      formatClock,
+		"actionPill":       actionPillClass,
+		"auditSummary":     auditSummaryText,
+		"auditActionLabel": auditActionLabel,
+		"menuRow":          menuRowView,
 	}
 
 	base, err := template.New("layout").Funcs(funcs).ParseFS(web.Templates, "templates/layout.html")
@@ -64,6 +69,8 @@ func NewRenderer() (*Renderer, error) {
 		"jobs":       "jobs.html",
 		"runs":       "runs.html",
 		"run_detail": "run_detail.html",
+		"audit":      "audit.html",
+		"alerts":     "alerts.html",
 	}
 
 	pages := make(map[string]*template.Template, len(files))
@@ -162,6 +169,14 @@ func formatStringPtr(v *string) string {
 		return "-"
 	}
 	return *v
+}
+
+// formatClock 将时间格式化为 UTC 下的 HH:MM:SS 时钟展示，零值返回短横线。
+func formatClock(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format("15:04:05")
 }
 
 // translate 按当前请求语言解析文案键，供模板中的通用文案使用。

@@ -591,7 +591,7 @@ func TestJobsHandlersCreateToggleTriggerAndAudit(t *testing.T) {
 		if strings.Contains(body, "<!doctype html>") {
 			t.Fatal("HX 请求应返回局部片段")
 		}
-		for _, want := range []string{`id="jobs-table"`, "order-center", "close-order", "关闭超时订单", "*/5 * * * *"} {
+		for _, want := range []string{`id="jobs-table"`, "close-order", "*/5 * * * *", "POST /jobs/close-order", "ENABLED"} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("jobs_table 缺少 %q: %s", want, body)
 			}

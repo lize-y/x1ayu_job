@@ -1,4 +1,3 @@
-// Package httpadmin 提供管理台 HTTP/htmx 路由处理器与模板渲染。
 package httpadmin
 
 import (
@@ -72,6 +71,24 @@ type AuditAPI interface {
 	Record(ctx context.Context, entry audit.Entry) error
 }
 
+// AuditQueryAPI 为管理台审计日志列表依赖的最小查询接口，由 audit.Store 隐式实现。
+type AuditQueryAPI interface {
+	List(ctx context.Context, filter audit.Filter) ([]audit.Log, error)
+}
+
+// AlertConfig 表示告警配置页面的脱敏视图，不包含 Webhook 与加签密钥明文。
+type AlertConfig struct {
+	Enabled           bool   `json:"enabled"`
+	WebhookURL        string `json:"webhook_url,omitempty"`
+	WebhookConfigured bool   `json:"webhook_configured"`
+	WebhookMasked     string `json:"webhook_masked,omitempty"`
+	SecretConfigured  bool   `json:"secret_configured"`
+	SecretMasked      string `json:"secret_masked,omitempty"`
+	EventDead         bool   `json:"event_dead"`
+	EventTimeout      bool   `json:"event_timeout"`
+	EventEndpoint     bool   `json:"event_endpoint"`
+}
+
 // BasePage 为所有管理台页面共享的视图数据。
 type BasePage struct {
 	Title       string
@@ -119,7 +136,7 @@ type DashboardPage struct {
 	RecentRuns      []JobRunView
 }
 
-// EndpointTabView 为接入点切换 Tab 视图数据（用于任务定义页按接入点归属切换）。
+// EndpointTabView 为接入点下拉选择器视图数据（用于任务定义页按接入点归属切换）。
 type EndpointTabView struct {
 	ProjectID string
 	Name      string
@@ -128,19 +145,20 @@ type EndpointTabView struct {
 
 // Handler 聚合管理台路由处理器依赖。
 type Handler struct {
-	auth      AuthAPI
-	users     UserAPI
-	roles     RoleAPI
-	menus     MenuAPI
-	scheduler SchedulerAPI
-	alerts    AlertAPI
-	audit     AuditAPI
-	renderer  *Renderer
+	auth       AuthAPI
+	users      UserAPI
+	roles      RoleAPI
+	menus      MenuAPI
+	scheduler  SchedulerAPI
+	audit      AuditAPI
+	auditQuery AuditQueryAPI
+	alerts     AlertAPI
+	renderer   *Renderer
 }
 
 // NewHandler 创建管理台处理器。
 func NewHandler(authSvc AuthAPI, userSvc UserAPI, roleSvc RoleAPI, menuSvc MenuAPI, schedulerSvc SchedulerAPI, auditSvc AuditAPI, renderer *Renderer) *Handler {
-	return &Handler{
+	handler := &Handler{
 		auth:      authSvc,
 		users:     userSvc,
 		roles:     roleSvc,
@@ -149,6 +167,23 @@ func NewHandler(authSvc AuthAPI, userSvc UserAPI, roleSvc RoleAPI, menuSvc MenuA
 		audit:     auditSvc,
 		renderer:  renderer,
 	}
+	// 未额外注入查询实现时，自动复用实现了 AuditQueryAPI 的审计存储。
+	if querySvc, ok := auditSvc.(AuditQueryAPI); ok {
+		handler.auditQuery = querySvc
+	}
+	return handler
+}
+
+// WithAuditQuery 注入审计日志查询实现，替代默认从 auditSvc 推断的结果。
+func (h *Handler) WithAuditQuery(querySvc AuditQueryAPI) *Handler {
+	h.auditQuery = querySvc
+	return h
+}
+
+// WithAlerts 注入告警配置存储实现；未注入时告警页展示默认空态。
+func (h *Handler) WithAlerts(alertSvc AlertAPI) *Handler {
+	h.alerts = alertSvc
+	return h
 }
 
 // Routes 注册管理台全部 HTTP/htmx 路由，并按需挂载会话、RBAC 与 CSRF 中间件。
@@ -164,6 +199,14 @@ func (h *Handler) Routes() http.Handler {
 
 	readGuard := func(permCode string, next http.HandlerFunc) http.Handler {
 		return auth.RequirePermission(h.auth, h.auth, permCode)(next)
+	}
+	readAnyGuard := func(permCodes []string, next http.HandlerFunc) http.Handler {
+		checker := anyPermissionChecker{inner: h.auth, codes: permCodes}
+		return auth.RequirePermission(h.auth, checker, strings.Join(permCodes, " | "))(next)
+	}
+	writeAnyGuard := func(permCodes []string, next http.HandlerFunc) http.Handler {
+		checker := anyPermissionChecker{inner: h.auth, codes: permCodes}
+		return auth.RequirePermission(h.auth, checker, strings.Join(permCodes, " | "))(auth.CSRF(next))
 	}
 	writeGuard := func(permCode string, next http.HandlerFunc) http.Handler {
 		return auth.RequirePermission(h.auth, h.auth, permCode)(auth.CSRF(next))
@@ -217,7 +260,35 @@ func (h *Handler) Routes() http.Handler {
 	// 异步回调入口面向下游业务网关，独立通过 Callback Token 鉴权，不经过管理台 Session 与 CSRF 中间件。
 	mux.HandleFunc("POST /api/v1/callbacks/runs/{run_id}", h.handleRunCallback)
 
+	// 审计与告警：审计列表走 action 精确匹配 + 关键词模糊查询；告警页面兼容 alert:* 与 system:manage 权限。
+	mux.Handle("GET /audit", readGuard(perm.AuditRead, h.handleListAudit))
+	mux.Handle("GET /api/v1/audit", readGuard(perm.AuditRead, h.handleListAudit))
+	mux.Handle("GET /alerts", readAnyGuard([]string{perm.AlertRead, perm.SystemManage}, h.handleAlertsPage))
+	mux.Handle("POST /alerts", writeAnyGuard([]string{perm.AlertWrite, perm.SystemManage}, h.handleAlertsSubmit))
+
 	return i18n.Middleware(mux)
+}
+
+// anyPermissionChecker 在多个权限码之间按“任一满足”语义校验权限。
+type anyPermissionChecker struct {
+	inner interface {
+		HasPermission(ctx context.Context, userID int64, permCode string) (bool, error)
+	}
+	codes []string
+}
+
+// HasPermission 依次检查给定权限码，任一通过即视为拥有权限。
+func (c anyPermissionChecker) HasPermission(ctx context.Context, userID int64, _ string) (bool, error) {
+	for _, code := range c.codes {
+		allowed, err := c.inner.HasPermission(ctx, userID, code)
+		if err != nil {
+			return false, err
+		}
+		if allowed {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (h *Handler) handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -445,16 +516,16 @@ func pageNavMeta(path string) (section, activeNav string) {
 		return "调度中心", "jobs"
 	case strings.HasPrefix(path, "/runs"):
 		return "调度中心", "runs"
-	case strings.HasPrefix(path, "/alerts"):
-		return "调度中心", "alerts"
-	case strings.HasPrefix(path, "/audit"):
-		return "系统管理", "audit"
 	case strings.HasPrefix(path, "/users"):
 		return "系统管理", "users"
 	case strings.HasPrefix(path, "/roles"):
 		return "系统管理", "roles"
 	case strings.HasPrefix(path, "/menus"):
 		return "系统管理", "menus"
+	case strings.HasPrefix(path, "/alerts"):
+		return "系统管理", "alerts"
+	case strings.HasPrefix(path, "/audit"):
+		return "系统管理", "audit"
 	default:
 		return "调度中心", ""
 	}

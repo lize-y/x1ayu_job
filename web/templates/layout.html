@@ -24,6 +24,7 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="topbar-left">
+        <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-label="切换侧边栏" title="收起/展开侧边栏">☰</button>
         <a class="brand" href="/">
           <span class="brand-mark" aria-hidden="true">X</span>
           <span>x1ayu_job</span>
@@ -40,44 +41,67 @@
           <span class="dot dot-success" aria-hidden="true"></span>
           <span>{{t .Locale "scheduler.online"}}</span>
         </span>
-        {{template "lang_switch" .}}
-        <button type="button" class="theme-toggle" id="theme-toggle" aria-label="{{t .Locale "theme.toggle"}}" title="{{t .Locale "theme.toggle"}}">
-          <span id="theme-toggle-icon" aria-hidden="true">◐</span>
-        </button>
-        <span class="user-avatar" title="{{.User.DisplayName}}（{{.User.Username}}）" aria-label="{{.User.Username}}">{{userInitial .User.DisplayName .User.Username}}</span>
+        <details class="user-menu" id="user-menu">
+          <summary class="user-menu-trigger" aria-label="{{.User.DisplayName}}（{{.User.Username}}）">
+            <span class="user-avatar" title="{{.User.DisplayName}}（{{.User.Username}}）">{{userInitial .User.DisplayName .User.Username}}</span>
+            <span class="chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="user-menu-panel" role="menu">
+            <div class="user-menu-account">
+              <div class="user-menu-name">{{.User.DisplayName}}</div>
+              <div class="user-menu-handle">@{{.User.Username}}</div>
+            </div>
+            <div class="user-menu-divider"></div>
+            <div class="user-menu-row">
+              <span class="user-menu-label">{{t .Locale "user.menu.theme"}}</span>
+              <div class="segmented" role="group" aria-label="{{t .Locale "user.menu.theme"}}">
+                <button type="button" class="segmented-item{{if ne .Theme "dark"}} is-active{{end}}" data-theme-option="light" aria-pressed="{{if ne .Theme "dark"}}true{{else}}false{{end}}">{{t .Locale "theme.light"}}</button>
+                <button type="button" class="segmented-item{{if eq .Theme "dark"}} is-active{{end}}" data-theme-option="dark" aria-pressed="{{if eq .Theme "dark"}}true{{else}}false{{end}}">{{t .Locale "theme.dark"}}</button>
+              </div>
+            </div>
+            <div class="user-menu-row">
+              <span class="user-menu-label">{{t .Locale "user.menu.language"}}</span>
+              <div class="segmented" role="group" aria-label="{{t .Locale "user.menu.language"}}">
+                <a class="segmented-item{{if eq .Locale "zh-CN"}} is-active{{end}}" href="{{langURL .Path .Query "zh-CN"}}">{{t .Locale "lang.zh"}}</a>
+                <a class="segmented-item{{if eq .Locale "en-US"}} is-active{{end}}" href="{{langURL .Path .Query "en-US"}}">{{t .Locale "lang.en"}}</a>
+              </div>
+            </div>
+            <div class="user-menu-divider"></div>
+            <form class="user-menu-logout-form" method="post" action="/logout">
+              <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+              <button class="user-menu-logout" type="submit" role="menuitem">{{t .Locale "common.logout"}}</button>
+            </form>
+          </div>
+        </details>
       </div>
     </header>
     <div class="app-body">
-      <aside class="sidebar" aria-label="{{t .Locale "nav.main"}}">
+      <aside class="sidebar" id="app-sidebar" aria-label="{{t .Locale "nav.main"}}">
         <nav class="sidebar-nav">
           {{if hasAnyPerm .Permissions "scheduler:manage" "endpoint:read" "job:read" "run:read"}}
-          <div class="nav-group">
-            <div class="nav-group-title">{{t .Locale "nav.group.scheduler"}}</div>
-            <a class="nav-link{{if eq .ActiveNav "dashboard"}} is-active{{end}}" href="/">{{t .Locale "nav.dashboard"}}</a>
-            {{if hasPerm .Permissions "endpoint:read"}}<a class="nav-link{{if eq .ActiveNav "endpoints"}} is-active{{end}}" href="/endpoints">{{t .Locale "nav.endpoints"}}</a>{{end}}
-            {{if hasPerm .Permissions "job:read"}}<a class="nav-link{{if eq .ActiveNav "jobs"}} is-active{{end}}" href="/jobs">{{t .Locale "nav.jobs"}}</a>{{end}}
-            {{if hasPerm .Permissions "run:read"}}<a class="nav-link{{if eq .ActiveNav "runs"}} is-active{{end}}" href="/runs">{{t .Locale "nav.runs"}}</a>{{end}}
-          </div>
+          <details class="nav-group" open>
+            <summary class="nav-group-title"><span>{{t .Locale "nav.group.scheduler"}}</span><span class="nav-group-caret" aria-hidden="true"></span></summary>
+            <div class="nav-group-items">
+              <a class="nav-link{{if eq .ActiveNav "dashboard"}} is-active{{end}}" href="/">{{t .Locale "nav.dashboard"}}</a>
+              {{if hasPerm .Permissions "endpoint:read"}}<a class="nav-link{{if eq .ActiveNav "endpoints"}} is-active{{end}}" href="/endpoints">{{t .Locale "nav.endpoints"}}</a>{{end}}
+              {{if hasPerm .Permissions "job:read"}}<a class="nav-link{{if eq .ActiveNav "jobs"}} is-active{{end}}" href="/jobs">{{t .Locale "nav.jobs"}}</a>{{end}}
+              {{if hasPerm .Permissions "run:read"}}<a class="nav-link{{if eq .ActiveNav "runs"}} is-active{{end}}" href="/runs">{{t .Locale "nav.runs"}}</a>{{end}}
+            </div>
+          </details>
           {{end}}
-          {{if hasAnyPerm .Permissions "system:manage" "user:read" "role:read" "menu:read"}}
-          <div class="nav-group">
-            <div class="nav-group-title">{{t .Locale "nav.group.system"}}</div>
-            {{if hasPerm .Permissions "user:read"}}<a class="nav-link{{if eq .ActiveNav "users"}} is-active{{end}}" href="/users">{{t .Locale "nav.users"}}</a>{{end}}
-            {{if hasPerm .Permissions "role:read"}}<a class="nav-link{{if eq .ActiveNav "roles"}} is-active{{end}}" href="/roles">{{t .Locale "nav.roles"}}</a>{{end}}
-            {{if hasPerm .Permissions "menu:read"}}<a class="nav-link{{if eq .ActiveNav "menus"}} is-active{{end}}" href="/menus">{{t .Locale "nav.menus"}}</a>{{end}}
-          </div>
+          {{if hasAnyPerm .Permissions "system:manage" "user:read" "role:read" "menu:read" "alert:read" "audit:read"}}
+          <details class="nav-group" open>
+            <summary class="nav-group-title"><span>{{t .Locale "nav.group.system"}}</span><span class="nav-group-caret" aria-hidden="true"></span></summary>
+            <div class="nav-group-items">
+              {{if hasPerm .Permissions "user:read"}}<a class="nav-link{{if eq .ActiveNav "users"}} is-active{{end}}" href="/users">{{t .Locale "nav.users"}}</a>{{end}}
+              {{if hasPerm .Permissions "role:read"}}<a class="nav-link{{if eq .ActiveNav "roles"}} is-active{{end}}" href="/roles">{{t .Locale "nav.roles"}}</a>{{end}}
+              {{if hasPerm .Permissions "menu:read"}}<a class="nav-link{{if eq .ActiveNav "menus"}} is-active{{end}}" href="/menus">{{t .Locale "nav.menus"}}</a>{{end}}
+              {{if hasAnyPerm .Permissions "alert:read" "system:manage"}}<a class="nav-link{{if eq .ActiveNav "alerts"}} is-active{{end}}" href="/alerts">{{t .Locale "nav.alerts"}}</a>{{end}}
+              {{if hasPerm .Permissions "audit:read"}}<a class="nav-link{{if eq .ActiveNav "audit"}} is-active{{end}}" href="/audit">{{t .Locale "nav.audit"}}</a>{{end}}
+            </div>
+          </details>
           {{end}}
         </nav>
-        <div class="sidebar-footer">
-          <div class="sidebar-user">
-            <span class="sidebar-user-name">{{.User.DisplayName}}</span>
-            <span class="sidebar-user-login">{{.User.Username}}</span>
-          </div>
-          <form class="logout-form" method="post" action="/logout">
-            <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-            <button class="logout-button" type="submit">{{t .Locale "common.logout"}}</button>
-          </form>
-        </div>
       </aside>
       <main class="main">
         <div class="page">
@@ -99,25 +123,203 @@
     }
   });
 
-  // 主题切换：写入 localStorage 持久化，并即时更新根节点 data-semantic。
+  // 主题切换：写入 localStorage 与 Cookie，保持前后端主题一致。
   (function () {
     var root = document.documentElement;
-    var button = document.getElementById('theme-toggle');
-    var icon = document.getElementById('theme-toggle-icon');
-    if (!button) { return; }
-    function sync() {
+    function syncThemeButtons() {
       var dark = root.getAttribute('data-semantic') === 'dark';
-      if (icon) { icon.textContent = dark ? '☀' : '◐'; }
-      button.setAttribute('aria-pressed', dark ? 'true' : 'false');
+      document.querySelectorAll('[data-theme-option]').forEach(function (btn) {
+        var active = (btn.getAttribute('data-theme-option') === 'dark') === dark;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
     }
-    sync();
-    button.addEventListener('click', function () {
-      var next = root.getAttribute('data-semantic') === 'dark' ? 'light' : 'dark';
-      root.setAttribute('data-semantic', next);
-      try { localStorage.setItem('x1ayu_theme', next); } catch (e) {}
-      sync();
+    syncThemeButtons();
+    document.addEventListener('click', function (evt) {
+      var button = evt.target.closest('[data-theme-option]');
+      if (!button) { return; }
+      var nextTheme = button.getAttribute('data-theme-option') === 'dark' ? 'dark' : 'light';
+      root.setAttribute('data-semantic', nextTheme);
+      try { localStorage.setItem('x1ayu_theme', nextTheme); } catch (e) {}
+      document.cookie = 'x1ayu_theme=' + nextTheme + '; path=/; max-age=31536000; SameSite=Lax';
+      syncThemeButtons();
     });
   })();
+
+  // 头像下拉菜单：点击外部或按 ESC 关闭。
+  (function () {
+    var menu = document.getElementById('user-menu');
+    if (!menu) { return; }
+    document.addEventListener('click', function (evt) {
+      if (menu.open && !menu.contains(evt.target)) {
+        menu.open = false;
+      }
+      var link = evt.target.closest('.user-menu-panel a');
+      if (link) { menu.open = false; }
+    });
+    document.addEventListener('keydown', function (evt) {
+      if (evt.key === 'Escape' && menu.open) {
+        menu.open = false;
+      }
+    });
+  })();
+
+  // 原生 dialog 弹窗：触发打开、关闭按钮、遮罩点击与 htmx 成功后关闭。
+  (function () {
+    document.addEventListener('click', function (evt) {
+      if (evt.target.matches && evt.target.matches('dialog.modal-dialog')) {
+        evt.target.close();
+        return;
+      }
+      var opener = evt.target.closest('[data-open-dialog]');
+      if (opener) {
+        var dialog = document.getElementById(opener.getAttribute('data-open-dialog'));
+        if (dialog) {
+          var parentID = opener.getAttribute('data-parent-id');
+          if (parentID !== null) {
+            var parentSelect = dialog.querySelector('select[name="parent_id"]');
+            if (parentSelect) { parentSelect.value = parentID; }
+          }
+          dialog.showModal();
+        }
+        return;
+      }
+      var closer = evt.target.closest('[data-close-dialog]');
+      if (closer) {
+        var openDialog = closer.closest('dialog');
+        if (openDialog) { openDialog.close(); }
+        return;
+      }
+      var action = evt.target.closest('[data-dialog-action]');
+      if (action) {
+        var ownerDialog = action.closest('dialog');
+        if (ownerDialog) {
+          var form = ownerDialog.tagName === 'FORM' ? ownerDialog : ownerDialog.querySelector('form');
+          if (form) {
+            var modeInput = form.querySelector('input[name="dialog_mode"]');
+            if (modeInput) { modeInput.value = action.getAttribute('data-dialog-action'); }
+            if (typeof form.requestSubmit === 'function') {
+              form.requestSubmit();
+            }
+          }
+        }
+      }
+    });
+    function closeOpenDialogs() {
+      document.querySelectorAll('dialog[open]').forEach(function (dialog) { dialog.close(); });
+    }
+    document.body.addEventListener('close-dialog', closeOpenDialogs);
+    document.body.addEventListener('htmx:afterRequest', function (evt) {
+      if (!evt.detail || !evt.detail.xhr) { return; }
+      if (evt.detail.xhr.getResponseHeader('HX-Trigger') === 'close-dialog') {
+        closeOpenDialogs();
+      }
+    });
+  })();
+
+  // 树形表格折叠/展开与连接线可见性同步。
+  (function () {
+    function rowsByID(table) {
+      var map = {};
+      table.querySelectorAll('tr[data-tree-id]').forEach(function (row) {
+        map[row.getAttribute('data-tree-id')] = row;
+      });
+      return map;
+    }
+    function applyVisibility(table) {
+      var collapsed = table._collapsed || new Set();
+      var rows = table.querySelectorAll('tr[data-tree-id]');
+      var map = rowsByID(table);
+      rows.forEach(function (row) {
+        var hidden = false;
+        var parent = row.getAttribute('data-tree-parent') || '';
+        var guard = 0;
+        while (parent && guard < 128) {
+          if (collapsed.has(parent)) { hidden = true; break; }
+          var parentRow = map[parent];
+          parent = parentRow ? parentRow.getAttribute('data-tree-parent') || '' : '';
+          guard++;
+        }
+        row.classList.toggle('is-hidden', hidden);
+      });
+      table.querySelectorAll('[data-tree-toggle]').forEach(function (btn) {
+        var id = btn.getAttribute('data-tree-toggle');
+        var expanded = !collapsed.has(id);
+        btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        btn.classList.toggle('is-collapsed', !expanded);
+      });
+    }
+    function syncToggleAllButton(table, button) {
+      if (!button) { return; }
+      var collapsed = table._collapsed || new Set();
+      var allCollapsed = true;
+      table.querySelectorAll('tr[data-tree-has-children="true"]').forEach(function (row) {
+        if (!collapsed.has(row.getAttribute('data-tree-id'))) { allCollapsed = false; }
+      });
+      button.textContent = allCollapsed ? (button.getAttribute('data-expand-label') || '') : (button.getAttribute('data-collapse-label') || '');
+    }
+    document.addEventListener('click', function (evt) {
+      var toggle = evt.target.closest('[data-tree-toggle]');
+      if (toggle) {
+        var table = toggle.closest('[data-tree-table]');
+        if (!table) { return; }
+        table._collapsed = table._collapsed || new Set();
+        var id = toggle.getAttribute('data-tree-toggle');
+        if (table._collapsed.has(id)) { table._collapsed.delete(id); } else { table._collapsed.add(id); }
+        applyVisibility(table);
+        syncToggleAllButton(table, document.querySelector('[data-tree-toggle-all]'));
+        return;
+      }
+      var allBtn = evt.target.closest('[data-tree-toggle-all]');
+      if (allBtn) {
+        var tree = allBtn.closest('.card').querySelector('[data-tree-table]') || document.querySelector('[data-tree-table]');
+        if (!tree) { return; }
+        tree._collapsed = tree._collapsed || new Set();
+        var childRows = tree.querySelectorAll('tr[data-tree-has-children="true"]');
+        var anyExpanded = false;
+        childRows.forEach(function (row) {
+          if (!tree._collapsed.has(row.getAttribute('data-tree-id'))) { anyExpanded = true; }
+        });
+        if (anyExpanded) {
+          childRows.forEach(function (row) { tree._collapsed.add(row.getAttribute('data-tree-id')); });
+        } else {
+          tree._collapsed.clear();
+        }
+        applyVisibility(tree);
+        syncToggleAllButton(tree, allBtn);
+      }
+    });
+  })();
+
+  // 左侧菜单栏收起/展开（localStorage 持久化）。
+  (function () {
+    var shell = document.querySelector('.app-shell');
+    var btn = document.getElementById('sidebar-toggle');
+    if (!shell || !btn) { return; }
+    try {
+      if (localStorage.getItem('x1ayu_sidebar_collapsed') === 'true') {
+        shell.classList.add('is-sidebar-collapsed');
+      }
+    } catch (e) {}
+    btn.addEventListener('click', function () {
+      var collapsed = shell.classList.toggle('is-sidebar-collapsed');
+      try { localStorage.setItem('x1ayu_sidebar_collapsed', collapsed ? 'true' : 'false'); } catch (e) {}
+    });
+  })();
+
+  // 表格关键词快速筛选（前端即时过滤）。
+  document.addEventListener('input', function (evt) {
+    var input = evt.target.closest('[data-table-filter]');
+    if (!input) { return; }
+    var target = document.querySelector(input.getAttribute('data-table-filter'));
+    if (!target) { return; }
+    var keyword = input.value.trim().toLowerCase();
+    target.querySelectorAll('tbody tr').forEach(function (row) {
+      if (row.querySelector('.table-empty')) { return; }
+      var matched = keyword === '' || row.textContent.toLowerCase().indexOf(keyword) !== -1;
+      row.style.display = matched ? '' : 'none';
+    });
+  });
 </script>
 </body>
 </html>

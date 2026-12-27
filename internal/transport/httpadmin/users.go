@@ -183,6 +183,7 @@ func decodeCreateUserInput(r *http.Request) (auth.CreateUserInput, error) {
 	}, nil
 }
 
+// decodeIDList 解析表单或 JSON 中的 ID 列表字段。
 func decodeIDList(r *http.Request, formKey, jsonKey string) ([]int64, error) {
 	if isJSONContent(r) {
 		var payload map[string][]int64

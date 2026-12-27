@@ -33,12 +33,18 @@ type Entry struct {
 
 // Logger 将审计记录写入 audit_logs 表。
 type Logger struct {
-	exec Execer
+	exec  Execer
+	query RowQuerier
 }
 
 // New 基于给定执行器创建审计日志记录器。
+// 当执行器同时实现 RowQuerier 时自动启用审计日志查询能力。
 func New(exec Execer) *Logger {
-	return &Logger{exec: exec}
+	logger := &Logger{exec: exec}
+	if querier, ok := exec.(RowQuerier); ok {
+		logger.query = querier
+	}
+	return logger
 }
 
 // Record 写入一条审计日志；Detail 会序列化为 JSONB，不包含任何凭证信息。

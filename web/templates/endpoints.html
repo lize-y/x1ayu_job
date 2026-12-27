@@ -2,81 +2,115 @@
 <div class="page-header">
   <div class="page-header-title">
     <h1 class="page-title">{{t .Locale "nav.endpoints"}}</h1>
-    <p class="page-subtitle">{{t .Locale "endpoints.subtitle"}}</p>
   </div>
   <div class="page-actions">
+    <input class="input search-input" type="search" placeholder="{{t .Locale "endpoints.search_placeholder"}}" aria-label="{{t .Locale "endpoints.search_placeholder"}}" data-table-filter="#endpoints-table">
     {{if hasPerm .Permissions "endpoint:write"}}
-    <a class="btn" href="#endpoint-create">{{t .Locale "endpoints.register"}}</a>
+    <button type="button" class="btn" data-open-dialog="endpoint-create-dialog">{{t .Locale "endpoints.register"}}</button>
     {{end}}
   </div>
 </div>
 
-{{if hasPerm .Permissions "endpoint:write"}}
-<details class="card" id="endpoint-create">
-  <summary class="card-header" style="cursor:pointer;list-style:none;">
-    <span class="card-title">{{t .Locale "endpoints.register"}}</span>
-    <span class="card-hint">{{t .Locale "endpoints.register_hint"}}</span>
-  </summary>
-  <div class="card-body">
-    <form class="form-grid" hx-post="/endpoints" hx-target="#endpoints-table" hx-swap="outerHTML">
-      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-      <label class="field"><span class="field-label">{{t .Locale "endpoints.field.project_id"}}</span><input class="input" type="text" name="project_id" placeholder="order-center" required></label>
-      <label class="field"><span class="field-label">{{t .Locale "endpoints.field.name"}}</span><input class="input" type="text" name="name" required></label>
-      <label class="field"><span class="field-label">{{t .Locale "endpoints.field.base_url"}}</span><input class="input" type="text" name="base_url" placeholder="https://gateway.example.com" required></label>
-      <label class="field"><span class="field-label">{{t .Locale "endpoints.field.active_key_id"}}</span><input class="input" type="text" name="active_key_id" placeholder="k_202612" required></label>
-      <label class="field"><span class="field-label">{{t .Locale "endpoints.field.active_secret"}}</span><input class="input" type="password" name="active_secret" autocomplete="off" required></label>
-      <label class="field"><span class="field-label">{{t .Locale "endpoints.field.secondary_key_id"}}</span><input class="input" type="text" name="secondary_key_id"></label>
-      <label class="field"><span class="field-label">{{t .Locale "endpoints.field.secondary_secret"}}</span><input class="input" type="password" name="secondary_secret" autocomplete="off"></label>
-      <label class="field"><span class="field-label">{{t .Locale "endpoints.field.timeout"}}</span><input class="input" type="number" name="http_timeout_ms" value="5000" min="1"></label>
-      <label class="field"><span class="field-label">{{t .Locale "endpoints.field.status"}}</span>
-        <select class="select" name="status"><option value="ACTIVE">ACTIVE</option><option value="DISABLED">DISABLED</option></select>
-      </label>
-      <div class="field" style="justify-content:flex-end;"><button class="btn" type="submit">{{t .Locale "endpoints.create"}}</button></div>
-    </form>
-    <p class="muted-sm" style="margin-top:10px;">{{t .Locale "endpoints.secret_hint"}}</p>
-  </div>
-</details>
-{{end}}
-
-<section class="card" style="margin-top:16px;">
+<section class="card">
   {{template "endpoints_table" .}}
 </section>
+
+{{if hasPerm .Permissions "endpoint:write"}}
+<dialog class="modal-dialog modal-wide" id="endpoint-create-dialog" aria-labelledby="endpoint-create-title">
+  <form hx-post="/endpoints" hx-target="#endpoints-table" hx-swap="outerHTML" method="post" action="/endpoints">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <header class="dialog-header">
+      <h2 class="dialog-title" id="endpoint-create-title">{{t .Locale "endpoints.register"}}</h2>
+      <button type="button" class="dialog-close" data-close-dialog aria-label="{{t .Locale "common.close"}}" title="{{t .Locale "common.close"}}">×</button>
+    </header>
+    <div class="dialog-body">
+      <div class="form-grid">
+        <label class="field"><span class="field-label">{{t .Locale "endpoints.field.project_id"}}</span><input class="input" type="text" name="project_id" placeholder="order-center" required></label>
+        <label class="field"><span class="field-label">{{t .Locale "endpoints.field.name"}}</span><input class="input" type="text" name="name" placeholder="订单中心网关" required></label>
+        <label class="field field-full"><span class="field-label">{{t .Locale "endpoints.field.base_url"}}</span><input class="input" type="text" name="base_url" placeholder="https://gw.order.internal" required></label>
+        <label class="field"><span class="field-label">{{t .Locale "endpoints.field.active_key_id"}}</span><input class="input" type="text" name="active_key_id" placeholder="k_202612_v2" required></label>
+        <label class="field"><span class="field-label">{{t .Locale "endpoints.field.timeout"}}</span><input class="input" type="number" name="http_timeout_ms" value="5000" min="1"></label>
+        <label class="field field-full"><span class="field-label">{{t .Locale "endpoints.field.active_secret"}}</span><input class="input" type="password" name="active_secret" autocomplete="off" placeholder="••••••••••••••••" required></label>
+        <label class="field"><span class="field-label">{{t .Locale "endpoints.field.secondary_key_id"}}</span><input class="input" type="text" name="secondary_key_id" placeholder="k_202612_v1"></label>
+        <label class="field"><span class="field-label">{{t .Locale "endpoints.field.secondary_secret"}}</span><input class="input" type="password" name="secondary_secret" autocomplete="off"></label>
+        <label class="field"><span class="field-label">{{t .Locale "endpoints.field.status"}}</span>
+          <select class="select" name="status"><option value="ACTIVE">ACTIVE</option><option value="DISABLED">DISABLED</option></select>
+        </label>
+      </div>
+      <div class="form-section">
+        <div class="field">
+          <span class="field-label">{{t .Locale "endpoints.field.alert"}}</span>
+          <div class="segmented segmented-radio" role="radiogroup" aria-label="{{t .Locale "endpoints.field.alert"}}">
+            <label class="segmented-item"><input type="radio" name="alert_mode" value="follow" checked><span>{{t .Locale "endpoints.field.alert_follow"}}</span></label>
+            <label class="segmented-item"><input type="radio" name="alert_mode" value="custom"><span>{{t .Locale "endpoints.field.alert_custom"}}</span></label>
+            <label class="segmented-item"><input type="radio" name="alert_mode" value="off"><span>{{t .Locale "endpoints.field.alert_off"}}</span></label>
+          </div>
+        </div>
+        <div class="form-grid">
+          <label class="field"><span class="field-label">{{t .Locale "endpoints.field.webhook"}}</span><input class="input" type="url" name="alert_webhook_url" placeholder="https://oapi.dingtalk.com/robot/send?..."></label>
+          <label class="field"><span class="field-label">{{t .Locale "endpoints.field.alert_secret"}}</span><input class="input" type="password" name="alert_secret" autocomplete="off" placeholder="SEC••••••••"></label>
+        </div>
+      </div>
+      <p class="muted-sm">{{t .Locale "endpoints.secret_hint"}}</p>
+    </div>
+    <footer class="dialog-footer">
+      <button type="button" class="btn btn-secondary" data-close-dialog>{{t .Locale "common.cancel"}}</button>
+      <button class="btn" type="submit">{{t .Locale "endpoints.save"}}</button>
+    </footer>
+  </form>
+</dialog>
+{{end}}
 {{end}}
 
 {{define "endpoints_table"}}
 <div id="endpoints-table">
   {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
   {{if .Message}}<div class="alert alert-success" role="status">{{.Message}}</div>{{end}}
-  <div class="card-header">
-    <span class="card-title">{{t .Locale "endpoints.list_title"}}（{{len .Endpoints}}）</span>
-    <span class="card-hint">{{t .Locale "endpoints.list_hint"}}</span>
-  </div>
-  {{range .Endpoints}}
-  <div class="endpoint-row">
-    <div>
-      <div class="endpoint-title">{{.ProjectID}} · {{.Name}}</div>
-      <div class="endpoint-sub">{{.BaseURL}} · {{t $.Locale "endpoints.timeout"}} {{.HTTPTimeoutMS}}ms</div>
-    </div>
-    <div class="endpoint-key">
-      <span class="chip" title="{{t $.Locale "endpoints.active_key"}}">{{if .ActiveKeyID}}{{.ActiveKeyID}}{{else}}-{{end}}</span>
-      {{if .ActiveSecretConfigured}}<span class="muted-sm" title="{{t $.Locale "endpoints.active_key"}}">{{t $.Locale "endpoints.masked"}}</span>{{end}}
-    </div>
-    <div>
-      <span class="pill pill-info"><span class="pill-dot"></span>{{.JobCount}} {{t $.Locale "endpoints.jobs_unit"}}</span>
-    </div>
-    <div>
-      <span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span>
-    </div>
-    <div class="endpoint-actions">
-      <a class="btn btn-secondary" href="/jobs?project_id={{urlQuery .ProjectID}}">{{t $.Locale "endpoints.view_jobs"}}</a>
-      {{if hasPerm $.Permissions "endpoint:write"}}
-      <a class="btn btn-secondary" href="/endpoints#endpoint-create">{{t $.Locale "endpoints.rotate_key"}}</a>
-      <form class="inline-form" hx-post="/endpoints/{{pathEscape .ProjectID}}/toggle" hx-target="#endpoints-table" hx-swap="outerHTML">
-        <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-        <button class="btn btn-secondary" type="submit">{{if eq .Status "ACTIVE"}}{{t $.Locale "endpoints.disable"}}{{else}}{{t $.Locale "endpoints.enable"}}{{end}}</button>
-      </form>
-      {{end}}
-    </div>
+  {{if .Endpoints}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>{{t .Locale "endpoints.col.endpoint"}}</th>
+          <th>{{t .Locale "endpoints.col.base_url"}}</th>
+          <th>{{t .Locale "endpoints.col.key"}}</th>
+          <th>{{t .Locale "endpoints.col.jobs"}}</th>
+          <th>{{t .Locale "endpoints.col.status"}}</th>
+          <th class="col-actions">{{t .Locale "endpoints.col.actions"}}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Endpoints}}
+        <tr>
+          <td>
+            <div class="cell-main">{{.ProjectID}}</div>
+            <div class="cell-sub">{{.Name}}</div>
+          </td>
+          <td class="cell-muted">{{.BaseURL}}</td>
+          <td>
+            <span class="chip" title="{{t $.Locale "endpoints.active_key"}}">{{if .ActiveKeyID}}{{.ActiveKeyID}}{{else}}-{{end}}</span>
+            {{if .ActiveSecretConfigured}}<span class="muted-sm" title="{{t $.Locale "endpoints.active_key"}}"> · {{t $.Locale "endpoints.masked"}}</span>{{end}}
+          </td>
+          <td><span class="pill pill-info"><span class="pill-dot"></span>{{.JobCount}} {{t $.Locale "endpoints.jobs_unit"}}</span></td>
+          <td>
+            <span class="{{if eq .Status "DISABLED"}}pill pill-warn{{else}}{{statusPill .Status}}{{end}}"><span class="pill-dot"></span>{{.Status}}</span>
+          </td>
+          <td class="col-actions">
+            <div class="row-actions">
+              <a class="btn btn-secondary btn-small" href="/jobs?project_id={{urlQuery .ProjectID}}">{{t $.Locale "endpoints.action.jobs"}}</a>
+              {{if hasPerm $.Permissions "endpoint:write"}}
+              <button type="button" class="btn btn-secondary btn-small" data-open-dialog="endpoint-create-dialog" title="{{t $.Locale "endpoints.rotate_key"}}">{{t $.Locale "endpoints.action.key"}}</button>
+              <form class="inline-form" hx-post="/endpoints/{{pathEscape .ProjectID}}/toggle" hx-target="#endpoints-table" hx-swap="outerHTML">
+                <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+                <button class="btn btn-secondary btn-small" type="submit">{{if eq .Status "ACTIVE"}}{{t $.Locale "endpoints.disable"}}{{else}}{{t $.Locale "endpoints.enable"}}{{end}}</button>
+              </form>
+              {{end}}
+            </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
   </div>
   {{else}}
   <div class="table-empty">{{t .Locale "endpoints.empty"}}</div>

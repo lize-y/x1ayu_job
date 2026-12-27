@@ -1,127 +1,159 @@
 {{define "content"}}
 <div class="page-header">
-  <div class="page-header-title">
+  <div class="page-header-title page-title-inline">
     <h1 class="page-title">{{t .Locale "nav.jobs"}}</h1>
-    <p class="page-subtitle">{{t .Locale "jobs.subtitle"}}</p>
+    {{if .Projects}}
+    <form class="endpoint-select-form" method="get" action="/jobs">
+      <label class="endpoint-select-label" for="jobs-project-select">{{t .Locale "jobs.endpoint_select"}}</label>
+      <select class="select select-sm endpoint-select" id="jobs-project-select" name="project_id" onchange="this.form.submit()">
+        {{range .Projects}}
+        <option value="{{.ProjectID}}"{{if eq .ProjectID $.SelectedProjectID}} selected{{end}}>{{.ProjectID}} ({{.JobCount}})</option>
+        {{end}}
+      </select>
+      <noscript><button class="btn btn-secondary btn-small" type="submit">{{t .Locale "common.query"}}</button></noscript>
+    </form>
+    {{end}}
   </div>
   <div class="page-actions">
+    <input class="input search-input" type="search" placeholder="{{t .Locale "jobs.search_placeholder"}}" aria-label="{{t .Locale "jobs.search_placeholder"}}" data-table-filter="#jobs-table">
     {{if hasPerm .Permissions "job:write"}}
-    <a class="btn" href="#job-create">{{t .Locale "jobs.create"}}</a>
+    <button type="button" class="btn" data-open-dialog="job-create-dialog">{{t .Locale "jobs.create"}}</button>
     {{end}}
   </div>
 </div>
 
-{{if .Projects}}
-<nav class="tabs" aria-label="{{t .Locale "jobs.projects"}}">
-  {{range .Projects}}
-  <a class="tab{{if eq .ProjectID $.SelectedProjectID}} is-active{{end}}" href="/jobs?project_id={{urlQuery .ProjectID}}">{{.ProjectID}} ({{.JobCount}})</a>
-  {{end}}
-</nav>
-{{end}}
-
 {{if .SelectedEndpoint}}
-<section class="panel-info">
+<section class="panel-info panel-info-compact">
   <div class="panel-info-main">
-    <span class="panel-info-title">{{t .Locale "jobs.endpoint_label"}}{{.SelectedEndpoint.ProjectID}} · {{.SelectedEndpoint.Name}}</span>
-    <span class="muted-sm">{{.SelectedEndpoint.BaseURL}}</span>
+    <span class="panel-info-url">{{.SelectedEndpoint.BaseURL}}</span>
   </div>
   <div class="panel-info-meta">
-    <span class="chip">HMAC {{.SelectedEndpoint.ActiveKeyID}}</span>
-    <span class="chip">{{t .Locale "endpoints.timeout"}} {{.SelectedEndpoint.HTTPTimeoutMS}}ms</span>
-    <span class="{{statusPill .SelectedEndpoint.Status}}"><span class="pill-dot"></span>{{.SelectedEndpoint.Status}}</span>
+    <span class="chip">{{.SelectedEndpoint.ActiveKeyID}}</span>
+    <span class="chip">{{.SelectedEndpoint.HTTPTimeoutMS}}ms</span>
+    <span class="{{if eq .SelectedEndpoint.Status "DISABLED"}}pill pill-warn{{else}}{{statusPill .SelectedEndpoint.Status}}{{end}}"><span class="pill-dot"></span>{{.SelectedEndpoint.Status}}</span>
   </div>
 </section>
 {{end}}
 
 <div id="job-trigger-result" aria-live="polite"></div>
 
-{{if hasPerm .Permissions "job:write"}}
-<details class="card" id="job-create" style="margin-bottom:16px;">
-  <summary class="card-header" style="cursor:pointer;list-style:none;">
-    <span class="card-title">{{t .Locale "jobs.create"}}</span>
-    <span class="card-hint">{{t .Locale "jobs.create_hint"}}</span>
-  </summary>
-  <div class="card-body">
-    <form class="form-grid" hx-post="/jobs" hx-target="#jobs-table" hx-swap="outerHTML">
-      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.project_id"}}</span>
-        <select class="select" name="project_id" required>
-          {{range .Endpoints}}
-          <option value="{{.ProjectID}}"{{if eq .ProjectID $.SelectedProjectID}} selected{{end}}>{{.ProjectID}} · {{.Name}}</option>
-          {{end}}
-        </select>
-      </label>
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.job_key"}}</span><input class="input" type="text" name="job_key" placeholder="close-order" required></label>
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.name"}}</span><input class="input" type="text" name="name" required></label>
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.target_path"}}</span><input class="input" type="text" name="target_path" placeholder="/jobs/execute" required></label>
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.http_method"}}</span>
-        <select class="select" name="http_method"><option value="POST">POST</option><option value="PUT">PUT</option></select>
-      </label>
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.schedule_type"}}</span>
-        <select class="select" name="schedule_type"><option value="CRON">CRON</option><option value="MANUAL">MANUAL</option></select>
-      </label>
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.cron_expr"}}</span><input class="input" type="text" name="cron_expr" placeholder="*/5 * * * *"></label>
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.timezone"}}</span><input class="input" type="text" name="timezone" value="UTC"></label>
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.payload"}}</span><input class="input" type="text" name="payload" value="{}"></label>
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.max_retries"}}</span><input class="input" type="number" name="max_retries" value="3" min="0"></label>
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.allow_async"}}</span>
-        <select class="select" name="allow_async"><option value="false">{{t .Locale "jobs.sync_200"}}</option><option value="true">{{t .Locale "jobs.async_202"}}</option></select>
-      </label>
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.dispatch_ttl"}}</span><input class="input" type="number" name="dispatch_lease_ttl_sec" value="60" min="1"></label>
-      <label class="field"><span class="field-label">{{t .Locale "jobs.field.accepted_ttl"}}</span><input class="input" type="number" name="accepted_lease_ttl_sec" value="300" min="1"></label>
-      <div class="field" style="justify-content:flex-end;"><button class="btn" type="submit">{{t .Locale "jobs.create"}}</button></div>
-    </form>
-  </div>
-</details>
-{{end}}
-
 <section class="card">
   {{template "jobs_table" .}}
 </section>
+
+{{if hasPerm .Permissions "job:write"}}
+<dialog class="modal-dialog modal-wide" id="job-create-dialog" aria-labelledby="job-create-title">
+  <form hx-post="/jobs" hx-target="#jobs-table" hx-swap="outerHTML" method="post" action="/jobs">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <header class="dialog-header">
+      <h2 class="dialog-title" id="job-create-title">{{t .Locale "jobs.create"}}</h2>
+      <button type="button" class="dialog-close" data-close-dialog aria-label="{{t .Locale "common.close"}}" title="{{t .Locale "common.close"}}">×</button>
+    </header>
+    <div class="dialog-body">
+      <div class="form-grid">
+        <label class="field"><span class="field-label">{{t .Locale "jobs.field.project_id"}}</span>
+          <select class="select" name="project_id" required>
+            {{range .Endpoints}}
+            <option value="{{.ProjectID}}"{{if eq .ProjectID $.SelectedProjectID}} selected{{end}}>{{.ProjectID}}</option>
+            {{end}}
+          </select>
+        </label>
+        <label class="field"><span class="field-label">{{t .Locale "jobs.field.job_key"}}</span><input class="input" type="text" name="job_key" placeholder="close-unpaid-orders" required></label>
+        <label class="field"><span class="field-label">{{t .Locale "jobs.field.name"}}</span><input class="input" type="text" name="name" placeholder="关闭超时订单" required></label>
+        <label class="field"><span class="field-label">{{t .Locale "jobs.field.http_method"}}</span>
+          <select class="select" name="http_method"><option value="POST">POST</option><option value="PUT">PUT</option></select>
+        </label>
+        <label class="field field-full"><span class="field-label">{{t .Locale "jobs.field.target_path"}}</span><input class="input" type="text" name="target_path" placeholder="/jobs/close-orders" required></label>
+        <label class="field"><span class="field-label">{{t .Locale "jobs.field.schedule_type"}}</span>
+          <select class="select" name="schedule_type"><option value="CRON">CRON</option><option value="MANUAL">MANUAL</option></select>
+        </label>
+        <label class="field"><span class="field-label">{{t .Locale "jobs.field.cron_expr"}}</span><input class="input" type="text" name="cron_expr" placeholder="*/5 * * * *"></label>
+        <label class="field"><span class="field-label">{{t .Locale "jobs.field.timezone"}}</span><input class="input" type="text" name="timezone" value="Asia/Shanghai"></label>
+        <label class="field"><span class="field-label">{{t .Locale "jobs.field.allow_async"}}</span>
+          <select class="select" name="allow_async">
+            <option value="false">{{t .Locale "jobs.sync_200"}}</option>
+            <option value="true">{{t .Locale "jobs.async_202_callback"}}</option>
+          </select>
+        </label>
+        <label class="field"><span class="field-label">{{t .Locale "jobs.field.max_retries"}}</span><input class="input" type="number" name="max_retries" value="3" min="0"></label>
+        <label class="field"><span class="field-label">{{t .Locale "jobs.field.dispatch_ttl"}}</span><input class="input" type="number" name="dispatch_lease_ttl_sec" value="60" min="1"></label>
+        <label class="field"><span class="field-label">{{t .Locale "jobs.field.accepted_ttl"}}</span><input class="input" type="number" name="accepted_lease_ttl_sec" value="300" min="1"></label>
+        <label class="field field-full"><span class="field-label">{{t .Locale "jobs.field.payload"}}</span><textarea class="textarea" name="payload" rows="3">{"batch_size": 100, "source": "scheduler"}</textarea></label>
+      </div>
+    </div>
+    <footer class="dialog-footer">
+      <button type="button" class="btn btn-secondary" data-close-dialog>{{t .Locale "common.cancel"}}</button>
+      <button class="btn" type="submit">{{t .Locale "jobs.create"}}</button>
+    </footer>
+  </form>
+</dialog>
+{{end}}
 {{end}}
 
 {{define "jobs_table"}}
 <div id="jobs-table">
   {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
   {{if .Message}}<div class="alert alert-success" role="status">{{.Message}}</div>{{end}}
-  <div class="card-header">
-    <span class="card-title">{{if .SelectedProjectID}}{{.SelectedProjectID}} {{t $.Locale "jobs.list_title"}}（{{len .Jobs}}）{{else}}{{t $.Locale "jobs.list_title"}}（{{len .Jobs}}）{{end}}</span>
-    <span class="card-hint">{{if .SelectedEndpoint}}{{t $.Locale "jobs.list_hint"}} {{.SelectedEndpoint.BaseURL}}{{else}}{{t $.Locale "jobs.list_hint_all"}}{{end}}</span>
-  </div>
-  {{range .Jobs}}
-  <div class="job-row">
-    <div class="job-row-main">
-      <div class="job-row-title">{{.JobKey}} <span class="muted-sm">· {{.Name}}</span>{{if ne .ProjectID $.SelectedProjectID}} <span class="chip">{{.ProjectID}}</span>{{end}}</div>
-      <div class="job-row-meta">
-        <span>{{.HTTPMethod}} {{.TargetPath}}</span>
-        <span>{{if eq .ScheduleType "CRON"}}{{.CronExpr}} · {{.Timezone}}{{else}}{{.ScheduleType}}{{end}}</span>
-        <span>{{t $.Locale "jobs.max_retries"}} {{.MaxRetries}} {{t $.Locale "jobs.times"}}</span>
-      </div>
-    </div>
-    <div class="job-row-state">
-      {{if .AllowAsync}}<span class="pill pill-info"><span class="pill-dot"></span>{{t $.Locale "jobs.async_202"}}</span>{{else}}<span class="pill pill-neutral"><span class="pill-dot"></span>{{t $.Locale "jobs.sync_200"}}</span>{{end}}
-    </div>
-    <div>
-      {{if hasPerm $.Permissions "job:write"}}
-      <form class="inline-form" hx-post="/jobs/{{pathEscape .ProjectID}}/{{pathEscape .JobKey}}/toggle" hx-target="#jobs-table" hx-swap="outerHTML">
-        <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-        <button type="submit" class="switch{{if eq .Status "ENABLED"}} is-on{{end}}" aria-label="{{if eq .Status "ENABLED"}}{{t $.Locale "endpoints.disable"}}{{else}}{{t $.Locale "endpoints.enable"}}{{end}}" title="{{if eq .Status "ENABLED"}}{{t $.Locale "endpoints.disable"}}{{else}}{{t $.Locale "endpoints.enable"}}{{end}}"></button>
-      </form>
-      {{else}}
-      <span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span>
-      {{end}}
-    </div>
-    <div class="job-row-actions">
-      {{if hasPerm $.Permissions "job:trigger"}}
-      <form class="inline-form" hx-post="/jobs/{{pathEscape .ProjectID}}/{{pathEscape .JobKey}}/trigger" hx-target="#job-trigger-result" hx-swap="outerHTML">
-        <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-        <button class="btn" type="submit">{{t $.Locale "jobs.trigger"}}</button>
-      </form>
-      {{end}}
-    </div>
+  {{if .Jobs}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>{{t .Locale "jobs.col.job"}}</th>
+          <th>{{t .Locale "jobs.col.schedule"}}</th>
+          <th>{{t .Locale "jobs.col.mode"}}</th>
+          <th>{{t .Locale "jobs.col.enabled"}}</th>
+          <th class="col-actions">{{t .Locale "jobs.col.actions"}}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Jobs}}
+        <tr>
+          <td>
+            <div class="cell-main">{{.JobKey}}</div>
+            <div class="cell-sub">{{.HTTPMethod}} {{.TargetPath}}</div>
+          </td>
+          <td>
+            {{if eq .ScheduleType "CRON"}}
+            <span class="chip chip-plain">{{.CronExpr}}</span>
+            {{if .Timezone}}<span class="muted-sm"> · {{.Timezone}}</span>{{end}}
+            {{else}}
+            <span class="chip chip-plain">{{.ScheduleType}}</span>
+            {{end}}
+          </td>
+          <td>
+            {{if .AllowAsync}}<span class="pill pill-info"><span class="pill-dot"></span>{{t $.Locale "jobs.async_202"}}</span>{{else}}<span class="pill pill-neutral"><span class="pill-dot"></span>{{t $.Locale "jobs.sync_200"}}</span>{{end}}
+          </td>
+          <td>
+            {{if hasPerm $.Permissions "job:write"}}
+            <form class="inline-form" hx-post="/jobs/{{pathEscape .ProjectID}}/{{pathEscape .JobKey}}/toggle" hx-target="#jobs-table" hx-swap="outerHTML">
+              <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+              <button type="submit" class="switch{{if eq .Status "ENABLED"}} is-on{{end}}" aria-label="{{if eq .Status "ENABLED"}}{{t $.Locale "endpoints.disable"}}{{else}}{{t $.Locale "endpoints.enable"}}{{end}}" title="{{if eq .Status "ENABLED"}}{{t $.Locale "endpoints.disable"}}{{else}}{{t $.Locale "endpoints.enable"}}{{end}}"></button>
+            </form>
+            {{else}}
+            <span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span>
+            {{end}}
+          </td>
+          <td class="col-actions">
+            <div class="row-actions">
+              {{if hasPerm $.Permissions "job:write"}}
+              <button type="button" class="btn btn-secondary btn-small" disabled title="{{t $.Locale "common.edit"}}">{{t $.Locale "common.edit"}}</button>
+              {{end}}
+              {{if hasPerm $.Permissions "job:trigger"}}
+              <form class="inline-form" hx-post="/jobs/{{pathEscape .ProjectID}}/{{pathEscape .JobKey}}/trigger" hx-target="#job-trigger-result" hx-swap="outerHTML">
+                <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+                <button class="btn btn-small" type="submit">{{t $.Locale "jobs.trigger"}}</button>
+              </form>
+              {{end}}
+            </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
   </div>
   {{else}}
-  <div class="table-empty">{{t $.Locale "jobs.empty"}}</div>
+  <div class="table-empty">{{t .Locale "jobs.empty"}}</div>
   {{end}}
 </div>
 {{end}}

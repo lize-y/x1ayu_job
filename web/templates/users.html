@@ -2,88 +2,127 @@
 <div class="page-header">
   <div class="page-header-title">
     <h1 class="page-title">{{t .Locale "nav.users"}}</h1>
-    <p class="page-subtitle">{{t .Locale "users.subtitle"}}</p>
   </div>
   <div class="page-actions">
+    <input class="input search-input" type="search" placeholder="{{t .Locale "users.search_placeholder"}}" aria-label="{{t .Locale "users.search_placeholder"}}" data-table-filter="#users-table">
     {{if hasPerm .Permissions "user:write"}}
-    <a class="btn" href="#user-create">{{t .Locale "users.create"}}</a>
+    <button type="button" class="btn" data-open-dialog="user-create-dialog">{{t .Locale "users.create"}}</button>
     {{end}}
   </div>
 </div>
 
-{{if hasPerm .Permissions "user:write"}}
-<details class="card" id="user-create" style="margin-bottom:16px;">
-  <summary class="card-header" style="cursor:pointer;list-style:none;">
-    <span class="card-title">{{t .Locale "users.create"}}</span>
-    <span class="card-hint">{{t .Locale "users.create_hint"}}</span>
-  </summary>
-  <div class="card-body">
-    <form class="form-grid" hx-post="/users" hx-target="#users-table" hx-swap="outerHTML">
-      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-      <label class="field"><span class="field-label">{{t .Locale "users.field.username"}}</span><input class="input" type="text" name="username" required></label>
-      <label class="field"><span class="field-label">{{t .Locale "users.field.display_name"}}</span><input class="input" type="text" name="display_name"></label>
-      <label class="field"><span class="field-label">{{t .Locale "users.field.password"}}</span><input class="input" type="password" name="password" minlength="8" required></label>
-      <div class="field">
-        <span class="field-label">{{t .Locale "users.field.roles"}}</span>
-        <div class="checkbox-grid">
-          {{range .Roles}}
-          <label class="checkbox-item"><input type="checkbox" name="role_ids" value="{{.ID}}">{{.Name}}（{{.Code}}）</label>
-          {{end}}
-        </div>
-      </div>
-      <div class="field" style="justify-content:flex-end;"><button class="btn" type="submit">{{t .Locale "users.create"}}</button></div>
-    </form>
-  </div>
-</details>
-{{end}}
-
 <section class="card">
   {{template "users_table" .}}
 </section>
+
+{{if hasPerm .Permissions "user:write"}}
+<dialog class="modal-dialog" id="user-create-dialog" aria-labelledby="user-create-title">
+  <form hx-post="/users" hx-target="#users-table" hx-swap="outerHTML" method="post" action="/users">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <header class="dialog-header">
+      <h2 class="dialog-title" id="user-create-title">{{t .Locale "users.create"}}</h2>
+      <button type="button" class="dialog-close" data-close-dialog aria-label="{{t .Locale "common.close"}}" title="{{t .Locale "common.close"}}">×</button>
+    </header>
+    <div class="dialog-body">
+      <div class="form-grid">
+        <label class="field"><span class="field-label">{{t .Locale "users.field.username"}}</span><input class="input" type="text" name="username" placeholder="ops_zhang" required></label>
+        <label class="field"><span class="field-label">{{t .Locale "users.field.display_name"}}</span><input class="input" type="text" name="display_name" placeholder="张运维"></label>
+        <label class="field field-full"><span class="field-label">{{t .Locale "users.field.password"}}</span><input class="input" type="password" name="password" minlength="8" autocomplete="new-password" required></label>
+      </div>
+      <div class="form-section">
+        <span class="field-label">{{t .Locale "users.field.roles"}}</span>
+        <div class="role-list">
+          {{range .Roles}}
+          <label class="role-option">
+            <input type="checkbox" name="role_ids" value="{{.ID}}">
+            <span class="role-option-code">{{.Code}}</span>
+            <span class="role-option-name">{{.Name}}</span>
+          </label>
+          {{else}}
+          <span class="muted-sm">{{t .Locale "users.no_roles"}}</span>
+          {{end}}
+        </div>
+      </div>
+    </div>
+    <footer class="dialog-footer">
+      <button type="button" class="btn btn-secondary" data-close-dialog>{{t .Locale "common.cancel"}}</button>
+      <button class="btn" type="submit">{{t .Locale "users.create"}}</button>
+    </footer>
+  </form>
+</dialog>
+{{end}}
 {{end}}
 
 {{define "users_table"}}
 <div id="users-table">
   {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
   {{if .Message}}<div class="alert alert-success" role="status">{{.Message}}</div>{{end}}
-  <div class="card-header">
-    <span class="card-title">{{t .Locale "users.list_title"}}（{{len .Users}}）</span>
-    <span class="card-hint">{{t .Locale "users.list_hint"}}</span>
-  </div>
-  {{range .Users}}
-  <div class="entity-row">
-    <div>
-      <div class="entity-row-title">{{.Username}} · {{.DisplayName}}</div>
-      <div class="entity-row-sub">{{t $.Locale "users.created_at"}} {{formatTime .CreatedAt}}</div>
-    </div>
-    <div class="entity-row-chip">
-      {{range .Roles}}<span class="chip">{{.Code}}</span> {{else}}<span class="muted-sm">{{t $.Locale "users.no_roles"}}</span>{{end}}
-    </div>
-    <div>
-      <span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span>
-    </div>
-    <div class="entity-row-actions">
-      {{if hasPerm $.Permissions "user:write"}}
-      {{$user := .}}
-      <details class="inline-details">
-        <summary class="btn btn-secondary">{{t $.Locale "users.assign_roles"}}</summary>
-        <div class="inline-details-body">
-          <form class="form-stack" hx-post="/users/{{.ID}}/roles" hx-target="#users-table" hx-swap="outerHTML">
-            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-            <div class="checkbox-grid">
-              {{range $.Roles}}
-              <label class="checkbox-item"><input type="checkbox" name="role_ids" value="{{.ID}}"{{if hasRoleID $user.Roles .ID}} checked{{end}}>{{.Name}}（{{.Code}}）</label>
+  {{if .Users}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>{{t .Locale "users.col.username"}}</th>
+          <th>{{t .Locale "users.col.display_name"}}</th>
+          <th>{{t .Locale "users.col.roles"}}</th>
+          <th>{{t .Locale "users.col.status"}}</th>
+          <th>{{t .Locale "users.col.last_login"}}</th>
+          <th class="col-actions">{{t .Locale "users.col.actions"}}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Users}}
+        <tr>
+          <td><span class="cell-main">{{.Username}}</span></td>
+          <td>{{if .DisplayName}}{{.DisplayName}}{{else}}-{{end}}</td>
+          <td>
+            {{range .Roles}}<span class="chip">{{.Code}}</span> {{else}}<span class="muted-sm">{{t $.Locale "users.no_roles"}}</span>{{end}}
+          </td>
+          <td><span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span></td>
+          <td class="cell-muted">-</td>
+          <td class="col-actions">
+            <div class="row-actions">
+              {{if hasPerm $.Permissions "user:write"}}
+              <button type="button" class="btn btn-secondary btn-small" data-open-dialog="user-roles-{{.ID}}">{{t $.Locale "users.assign_roles"}}</button>
               {{end}}
             </div>
-            <div><button class="btn btn-small" type="submit">{{t $.Locale "common.save"}}</button></div>
-          </form>
-        </div>
-      </details>
-      {{end}}
-    </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
   </div>
   {{else}}
-  <div class="table-empty">{{t $.Locale "users.empty"}}</div>
+  <div class="table-empty">{{t .Locale "users.empty"}}</div>
+  {{end}}
+  {{if hasPerm .Permissions "user:write"}}
+  {{range .Users}}
+  {{$user := .}}
+  <dialog class="modal-dialog" id="user-roles-{{.ID}}" aria-labelledby="user-roles-title-{{.ID}}">
+    <form hx-post="/users/{{.ID}}/roles" hx-target="#users-table" hx-swap="outerHTML" method="post" action="/users/{{.ID}}/roles">
+      <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+      <header class="dialog-header">
+        <h2 class="dialog-title" id="user-roles-title-{{.ID}}">{{t $.Locale "users.assign_roles_title" .Username}}</h2>
+        <button type="button" class="dialog-close" data-close-dialog aria-label="{{t $.Locale "common.close"}}" title="{{t $.Locale "common.close"}}">×</button>
+      </header>
+      <div class="dialog-body">
+        <div class="role-list">
+          {{range $.Roles}}
+          <label class="role-option">
+            <input type="checkbox" name="role_ids" value="{{.ID}}"{{if hasRoleID $user.Roles .ID}} checked{{end}}>
+            <span class="role-option-code">{{.Code}}</span>
+            <span class="role-option-name">{{.Name}}</span>
+          </label>
+          {{end}}
+        </div>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="btn btn-secondary" data-close-dialog>{{t $.Locale "common.cancel"}}</button>
+        <button class="btn" type="submit">{{t $.Locale "common.save"}}</button>
+      </footer>
+    </form>
+  </dialog>
+  {{end}}
   {{end}}
 </div>
 {{end}}
