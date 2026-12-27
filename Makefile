@@ -4,7 +4,7 @@ SHELL := /usr/bin/env bash
 GO ?= go
 GOLANGCI_LINT ?= golangci-lint
 
-.PHONY: help setup-hooks fmt lint vet test test-race check verify-config
+.PHONY: help setup-hooks fmt lint vet test test-race check verify-config drill
 
 help: ## 显示可用命令列表
 	@awk 'BEGIN {FS = ":.*##"; printf "\n用法:\n  make <target>\n\n目标:\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  %-16s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -54,3 +54,6 @@ test-race: ## 运行竞态检测与覆盖率测试
 
 check: vet lint test-race ## 执行本地全量质量门禁
 	@echo "本地质量门禁全部通过。"
+
+drill: ## 一键复现三组标准化故障演练（-drill=all|A|B|C，-count=100）
+	$(GO) run ./scripts/drill -drill=all -count=100

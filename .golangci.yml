@@ -151,6 +151,9 @@ linters:
       - path: scripts/mock-gateway/
         linters:
           - gosec
+      - path: scripts/drill/
+        linters:
+          - gosec
 
 issues:
   max-issues-per-linter: 0

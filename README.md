@@ -61,12 +61,14 @@ x1ayu_job/
 ├── migrations/             # goose 业务表迁移脚本（00001~00005：RBAC、调度核心、告警配置、菜单排序对齐、异步回调超时策略与心跳；River 内部表由 rivermigrate 管理）
 ├── .env.example            # 本地环境变量配置模板（复制为 .env 连接外部 PostgreSQL 16）
 ├── scripts/
-│   └── mock-gateway/       # Mock 业务网关（模拟 200/202/500/超时/重放）
+│   ├── mock-gateway/       # Mock 业务网关（模拟 200/202/500/超时/重放）
+│   └── drill/              # Phase 3 标准化故障演练工具（一键复现演练 A/B/C 并沉淀量化指标）
 └── docs/
     ├── architecture.md     # 架构导读与核心流程全解（分层、RUN_MODE、状态机、边角场景）
     ├── style-guide.md      # 项目 Go 工程规范（基于 GoCN Google Go 风格指南）
     ├── roadmap.md          # 分阶段演进路线图与验收标准
-    └── contract.md         # 网关触发与回调契约规范
+    ├── contract.md         # 网关触发与回调契约规范
+    └── drill-report.md     # Phase 3 三组标准化故障演练实测报告
 ```
 
 ## 文档与工程治理索引
@@ -83,6 +85,7 @@ x1ayu_job/
   - [项目工程规范与 Go 风格指南](docs/style-guide.md)
   - [分阶段计划路线图](docs/roadmap.md)
   - [HTTP 网关触发与回调契约](docs/contract.md)
+  - [Phase 3 三组标准化故障演练报告](docs/drill-report.md)
 - **硬门禁**：[.golangci.yml](.golangci.yml)、[.githooks/](.githooks/)、[.github/workflows/ci.yml](.github/workflows/ci.yml)
 
 ## 单进程多角色运行（RUN_MODE）
@@ -121,6 +124,51 @@ RUN_MODE=worker go run ./cmd/admin-api
 ```
 
 管理台页面入口：`/`（概览）、`/endpoints`（接入点管理）、`/jobs`（任务定义与手动触发）、`/runs`（执行记录与投递明细）、`/users`（用户管理）、`/roles`（角色管理）、`/menus`（菜单权限）、`/alerts`（告警配置）、`/audit`（审计日志）。
+
+## 快速启动与演练演示
+
+### 1. 快速启动
+
+```bash
+# 1) 复制配置模板并填入 PostgreSQL 16 连接串与初始管理员密码
+cp .env.example .env
+
+# 2) 启动单进程多角色（管理台 + 调度器 + River Worker），AUTO_MIGRATE=true 时自动执行业务与 River 迁移
+go run ./cmd/admin-api
+
+# 3) 另起终端启动 Mock 业务网关（模拟 200 / 202 / 500 / 慢响应 / 超时）
+go run ./scripts/mock-gateway
+```
+
+### 2. 查看 Prometheus /metrics
+
+`METRICS_ENABLED=true`（默认）时，`/metrics` 直接挂在管理台同一端口且不经过 Session/CSRF 中间件，暴露 5 项核心指标：
+
+```bash
+curl -s http://127.0.0.1:8080/metrics | grep '^x1ayu_job_'
+# x1ayu_job_runs_backlog{status="PENDING"} ...
+# x1ayu_job_runs_backlog{status="RETRY_WAIT"} ...
+# x1ayu_job_dispatch_duration_seconds_bucket{...} / _sum / _count
+# x1ayu_job_dispatch_total{http_code="200",status="SUCCEEDED"} ...
+# x1ayu_job_lease_reclaimed_total{action="DEAD",stage="ACCEPTED"} ...
+# x1ayu_job_river_jobs_pending ...
+```
+
+### 3. 一键复现三组标准化故障演练
+
+`scripts/drill` 会自动读取 `.env`（或 `DATABASE_URL`）连接 PostgreSQL 16，执行迁移，在进程内启动真实 `httpcallback` + `/metrics` 服务与基于 `pkg/jobsdk` 的可控下游网关，依次完成三组演练并在结束时自动清理演练数据（独立 `drill-<ts>` 项目，不污染开发库）：
+
+```bash
+# 一键执行全部三组（默认 -drill=all -count=100）
+make drill
+
+# 也可按需单独执行或调整规模
+go run ./scripts/drill -drill=A -count=100   # 演练 A：基准并发吞吐与零双发
+go run ./scripts/drill -drill=B              # 演练 B：心跳续租 / DEAD 超时策略 / 租约回收 / 乱序回调拦截
+go run ./scripts/drill -drill=C              # 演练 C：下游雪崩 / 退避死信 / River 事务告警 / 批量重放闭环
+```
+
+完整实测指标、`/metrics` 真实摘录与 TraceID 贯通证据见 [docs/drill-report.md](docs/drill-report.md)。
 
 ## 本地门禁初始化
 
