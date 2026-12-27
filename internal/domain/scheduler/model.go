@@ -49,6 +49,24 @@ const (
 	HTTPMethodPut          = "PUT"
 )
 
+// 接入点级告警模式枚举，与 migrations/00003_init_alert_settings.sql 的 CHECK 约束一致。
+const (
+	// AlertModeGlobal 跟随全局钉钉告警配置。
+	AlertModeGlobal = "GLOBAL"
+	// AlertModeCustom 使用接入点专属钉钉机器人配置。
+	AlertModeCustom = "CUSTOM"
+	// AlertModeDisabled 关闭该接入点的异步告警。
+	AlertModeDisabled = "DISABLED"
+)
+
+// 异步告警事件类型枚举，与 River AlertJobArgs.EventType 保持一致。
+const (
+	// AlertEventDead 表示执行记录进入 DEAD 终态。
+	AlertEventDead = "DEAD"
+	// AlertEventLeaseExpired 表示租约过期被回收。
+	AlertEventLeaseExpired = "LEASE_EXPIRED"
+)
+
 // 调度器默认租约与超时预算常量。
 const (
 	DefaultDispatchLeaseTTL = 60 * time.Second
@@ -85,6 +103,9 @@ type ProjectEndpoint struct {
 	SecondarySecret string
 	HTTPTimeoutMS   int
 	Status          string
+	AlertMode       string
+	AlertWebhookURL string
+	AlertSecret     string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
@@ -205,6 +226,38 @@ type CreateEndpointParams struct {
 	SecondarySecret string
 	HTTPTimeoutMS   int
 	Status          string
+	AlertMode       string
+	AlertWebhookURL string
+	AlertSecret     string
+}
+
+// UpdateEndpointParams 表示更新接入点配置的输入参数。
+// 除 ProjectID 外留空的字段在更新时保留原值，用于避免页面回显密钥后误清空。
+type UpdateEndpointParams struct {
+	ProjectID       string
+	Name            string
+	BaseURL         string
+	ActiveKeyID     string
+	ActiveSecret    string
+	SecondaryKeyID  string
+	SecondarySecret string
+	HTTPTimeoutMS   int
+	Status          string
+	AlertMode       string
+	AlertWebhookURL string
+	AlertSecret     string
+}
+
+// AlertEvent 表示需要在状态流转事务内原子入队的告警事件。
+type AlertEvent struct {
+	TraceID      string
+	EventType    string
+	ProjectID    string
+	JobKey       string
+	RunID        string
+	Attempt      int
+	ErrorMessage string
+	OccurredAt   time.Time
 }
 
 // CreateJobDefinitionParams 表示创建任务定义的输入参数。

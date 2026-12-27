@@ -17,14 +17,52 @@ import (
 	"github.com/lize-y/x1ayu_job/pkg/contract"
 )
 
+// AlertEnqueuer 抽象在状态流转事务内原子入队告警事件的队列能力。
+// 该接口按消费端最小依赖定义，生产环境由 internal/domain/queue.Enqueuer 实现。
+type AlertEnqueuer interface {
+	EnqueueAlertTx(ctx context.Context, tx pgx.Tx, event AlertEvent) error
+}
+
 // Store 是基于 pgxpool 的调度核心 PostgreSQL 持久化实现，所有 SQL 均显式手写并参数化。
 type Store struct {
-	pool *pgxpool.Pool
+	pool          *pgxpool.Pool
+	alertEnqueuer AlertEnqueuer
 }
 
 // NewStore 创建基于 pgx 连接池的调度存储。
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
+}
+
+// NewStoreWithAlertEnqueuer 创建同时注入事务入队器的调度存储。
+func NewStoreWithAlertEnqueuer(pool *pgxpool.Pool, enqueuer AlertEnqueuer) *Store {
+	return &Store{pool: pool, alertEnqueuer: enqueuer}
+}
+
+// SetAlertEnqueuer 注入可选的事务入队器；为 nil 时仅推进状态不入队告警。
+func (s *Store) SetAlertEnqueuer(enqueuer AlertEnqueuer) {
+	if s == nil {
+		return
+	}
+	s.alertEnqueuer = enqueuer
+}
+
+func (s *Store) enqueueAlertTx(ctx context.Context, tx pgx.Tx, event AlertEvent) error {
+	if s == nil || s.alertEnqueuer == nil {
+		return nil
+	}
+	if event.OccurredAt.IsZero() {
+		event.OccurredAt = time.Now().UTC()
+	} else {
+		event.OccurredAt = event.OccurredAt.UTC()
+	}
+	if event.TraceID == "" {
+		event.TraceID = observability.TraceIDFromContext(ctx)
+	}
+	if err := s.alertEnqueuer.EnqueueAlertTx(ctx, tx, event); err != nil {
+		return fmt.Errorf("scheduler: 事务内入队告警事件失败: %w", err)
+	}
+	return nil
 }
 
 type rowScanner interface {
@@ -117,6 +155,9 @@ func scanEndpoint(scanner rowScanner) (ProjectEndpoint, error) {
 		&ep.SecondarySecret,
 		&ep.HTTPTimeoutMS,
 		&ep.Status,
+		&ep.AlertMode,
+		&ep.AlertWebhookURL,
+		&ep.AlertSecret,
 		&ep.CreatedAt,
 		&ep.UpdatedAt,
 	); err != nil {
@@ -216,23 +257,100 @@ func (s *Store) CreateEndpoint(ctx context.Context, p CreateEndpointParams) (Pro
 	if timeoutMS <= 0 {
 		timeoutMS = DefaultHTTPTimeoutMS
 	}
+	alertMode, err := normalizeAlertMode(p.AlertMode)
+	if err != nil {
+		return ProjectEndpoint{}, err
+	}
 
 	ep, err := scanEndpoint(s.pool.QueryRow(ctx, `
 INSERT INTO project_endpoints (
   project_id, name, base_url, active_key_id, active_secret,
-  secondary_key_id, secondary_secret, http_timeout_ms, status
+  secondary_key_id, secondary_secret, http_timeout_ms, status,
+  alert_mode, alert_webhook_url, alert_secret
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 RETURNING id, project_id, name, base_url, active_key_id, active_secret,
-  secondary_key_id, secondary_secret, http_timeout_ms, status, created_at, updated_at
+  secondary_key_id, secondary_secret, http_timeout_ms, status, alert_mode, alert_webhook_url, alert_secret, created_at, updated_at
 `,
 		p.ProjectID, p.Name, p.BaseURL, p.ActiveKeyID, p.ActiveSecret,
 		p.SecondaryKeyID, p.SecondarySecret, timeoutMS, status,
+		alertMode, strings.TrimSpace(p.AlertWebhookURL), p.AlertSecret,
 	))
 	if err != nil {
 		return ProjectEndpoint{}, mapWriteError("scheduler: 创建接入点失败", err)
 	}
 	return ep, nil
+}
+
+// UpdateEndpoint 更新接入点配置；除 ProjectID 外的空字段保留原值，避免覆盖已保存的密钥与告警配置。
+func (s *Store) UpdateEndpoint(ctx context.Context, p UpdateEndpointParams) (ProjectEndpoint, error) {
+	if s == nil || s.pool == nil {
+		return ProjectEndpoint{}, errors.New("scheduler: 存储未初始化")
+	}
+	projectID := strings.TrimSpace(p.ProjectID)
+	if projectID == "" {
+		return ProjectEndpoint{}, errors.New("scheduler: 更新接入点缺少 project_id")
+	}
+	status := strings.TrimSpace(p.Status)
+	if status != "" && status != EndpointStatusActive && status != EndpointStatusDisabled {
+		return ProjectEndpoint{}, errors.New("scheduler: 接入点状态非法")
+	}
+	alertMode := ""
+	if strings.TrimSpace(p.AlertMode) != "" {
+		normalized, err := normalizeAlertMode(p.AlertMode)
+		if err != nil {
+			return ProjectEndpoint{}, err
+		}
+		alertMode = normalized
+	}
+	timeoutMS := p.HTTPTimeoutMS
+	if timeoutMS < 0 {
+		return ProjectEndpoint{}, errors.New("scheduler: 接入点超时时间不能为负数")
+	}
+
+	ep, err := scanEndpoint(s.pool.QueryRow(ctx, `
+UPDATE project_endpoints
+SET name = CASE WHEN $2 = '' THEN name ELSE $2 END,
+    base_url = CASE WHEN $3 = '' THEN base_url ELSE $3 END,
+    active_key_id = CASE WHEN $4 = '' THEN active_key_id ELSE $4 END,
+    active_secret = CASE WHEN $5 = '' THEN active_secret ELSE $5 END,
+    secondary_key_id = CASE WHEN $6 = '' THEN secondary_key_id ELSE $6 END,
+    secondary_secret = CASE WHEN $7 = '' THEN secondary_secret ELSE $7 END,
+    http_timeout_ms = CASE WHEN $8 <= 0 THEN http_timeout_ms ELSE $8 END,
+    status = CASE WHEN $9 = '' THEN status ELSE $9 END,
+    alert_mode = CASE WHEN $10 = '' THEN alert_mode ELSE $10 END,
+    alert_webhook_url = CASE WHEN $11 = '' THEN alert_webhook_url ELSE $11 END,
+    alert_secret = CASE WHEN $12 = '' THEN alert_secret ELSE $12 END,
+    updated_at = NOW()
+WHERE project_id = $1
+RETURNING id, project_id, name, base_url, active_key_id, active_secret,
+  secondary_key_id, secondary_secret, http_timeout_ms, status, alert_mode, alert_webhook_url, alert_secret, created_at, updated_at
+`,
+		projectID, strings.TrimSpace(p.Name), strings.TrimSpace(p.BaseURL),
+		strings.TrimSpace(p.ActiveKeyID), p.ActiveSecret,
+		strings.TrimSpace(p.SecondaryKeyID), p.SecondarySecret,
+		timeoutMS, status, alertMode, strings.TrimSpace(p.AlertWebhookURL), p.AlertSecret,
+	))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ProjectEndpoint{}, fmt.Errorf("scheduler: 更新接入点失败: %w", ErrNotFound)
+		}
+		return ProjectEndpoint{}, mapWriteError("scheduler: 更新接入点失败", err)
+	}
+	return ep, nil
+}
+
+func normalizeAlertMode(raw string) (string, error) {
+	mode := strings.ToUpper(strings.TrimSpace(raw))
+	if mode == "" {
+		return AlertModeGlobal, nil
+	}
+	switch mode {
+	case AlertModeGlobal, AlertModeCustom, AlertModeDisabled:
+		return mode, nil
+	default:
+		return "", errors.New("scheduler: 接入点告警模式仅支持 GLOBAL、CUSTOM 或 DISABLED")
+	}
 }
 
 // GetEndpointByProjectID 按项目标识查询接入点配置。
@@ -242,7 +360,7 @@ func (s *Store) GetEndpointByProjectID(ctx context.Context, projectID string) (P
 	}
 	ep, err := scanEndpoint(s.pool.QueryRow(ctx, `
 SELECT id, project_id, name, base_url, active_key_id, active_secret,
-  secondary_key_id, secondary_secret, http_timeout_ms, status, created_at, updated_at
+  secondary_key_id, secondary_secret, http_timeout_ms, status, alert_mode, alert_webhook_url, alert_secret, created_at, updated_at
 FROM project_endpoints
 WHERE project_id = $1
 `, projectID))
@@ -262,7 +380,7 @@ func (s *Store) ListEndpoints(ctx context.Context) ([]ProjectEndpoint, error) {
 	}
 	rows, err := s.pool.Query(ctx, `
 SELECT id, project_id, name, base_url, active_key_id, active_secret,
-  secondary_key_id, secondary_secret, http_timeout_ms, status, created_at, updated_at
+  secondary_key_id, secondary_secret, http_timeout_ms, status, alert_mode, alert_webhook_url, alert_secret, created_at, updated_at
 FROM project_endpoints
 ORDER BY id
 `)
@@ -299,7 +417,7 @@ SET status = CASE WHEN status = 'ACTIVE' THEN 'DISABLED' ELSE 'ACTIVE' END,
     updated_at = NOW()
 WHERE project_id = $1
 RETURNING id, project_id, name, base_url, active_key_id, active_secret,
-  secondary_key_id, secondary_secret, http_timeout_ms, status, created_at, updated_at
+  secondary_key_id, secondary_secret, http_timeout_ms, status, alert_mode, alert_webhook_url, alert_secret, created_at, updated_at
 `, projectID))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -932,6 +1050,7 @@ WHERE run_id = $1
 }
 
 // MarkDead 将 DISPATCHING 记录推进为 DEAD 终态并释放租约。
+// 状态更新与 DEAD 告警入队在同一事务内完成，入队失败时整体回滚。
 func (s *Store) MarkDead(ctx context.Context, runID string, attempt, httpStatus int, lastError string, finishedAt time.Time) error {
 	if s == nil || s.pool == nil {
 		return errors.New("scheduler: 存储未初始化")
@@ -942,7 +1061,13 @@ func (s *Store) MarkDead(ctx context.Context, runID string, attempt, httpStatus 
 		finishedAt = finishedAt.UTC()
 	}
 	errorMessage := truncateUTF8(lastError, MaxErrorBytes)
-	tag, err := s.pool.Exec(ctx, `
+	return s.withTx(ctx, func(tx pgx.Tx) error {
+		var (
+			projectID string
+			jobKey    string
+			traceID   string
+		)
+		err := tx.QueryRow(ctx, `
 UPDATE job_runs
 SET status = 'DEAD',
     last_http_status = NULLIF($3, 0),
@@ -953,8 +1078,25 @@ SET status = 'DEAD',
 WHERE run_id = $1
   AND attempt = $2
   AND status = 'DISPATCHING'
-`, runID, attempt, httpStatus, errorMessage, finishedAt)
-	return ensureStateUpdated(tag, err, "推进死信状态")
+RETURNING project_id, job_key, trace_id
+`, runID, attempt, httpStatus, errorMessage, finishedAt).Scan(&projectID, &jobKey, &traceID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("scheduler: %s失败: %w", "推进死信状态", ErrStateConflict)
+			}
+			return fmt.Errorf("scheduler: 推进死信状态失败: %w", err)
+		}
+		return s.enqueueAlertTx(ctx, tx, AlertEvent{
+			TraceID:      traceID,
+			EventType:    AlertEventDead,
+			ProjectID:    projectID,
+			JobKey:       jobKey,
+			RunID:        runID,
+			Attempt:      attempt,
+			ErrorMessage: errorMessage,
+			OccurredAt:   finishedAt,
+		})
+	})
 }
 
 // ApplyCallback 校验回调归属与令牌并按结果推进 ACCEPTED 状态机。
@@ -1110,6 +1252,18 @@ ON CONFLICT (run_id, attempt) DO UPDATE SET
 			result.Outcome = CallbackResultRetryScheduled
 		case RunStatusDead:
 			result.Outcome = CallbackResultDead
+			if enqueueErr := s.enqueueAlertTx(ctx, tx, AlertEvent{
+				TraceID:      run.TraceID,
+				EventType:    AlertEventDead,
+				ProjectID:    run.ProjectID,
+				JobKey:       run.JobKey,
+				RunID:        run.RunID,
+				Attempt:      p.Attempt,
+				ErrorMessage: errorMessage,
+				OccurredAt:   finishedAt,
+			}); enqueueErr != nil {
+				return enqueueErr
+			}
 		default:
 			result.Outcome = CallbackResultSucceeded
 		}
@@ -1237,6 +1391,22 @@ ON CONFLICT (run_id, attempt) DO UPDATE SET
   END
 `, run.RunID, run.Attempt, truncateUTF8(errorReason, MaxErrorBytes), now); attemptErr != nil {
 				return fmt.Errorf("scheduler: 记录租约过期投递留痕失败: %w", attemptErr)
+			}
+			eventType := AlertEventLeaseExpired
+			if newStatus == RunStatusDead {
+				eventType = AlertEventDead
+			}
+			if enqueueErr := s.enqueueAlertTx(ctx, tx, AlertEvent{
+				TraceID:      run.TraceID,
+				EventType:    eventType,
+				ProjectID:    run.ProjectID,
+				JobKey:       run.JobKey,
+				RunID:        run.RunID,
+				Attempt:      run.Attempt,
+				ErrorMessage: truncateUTF8(errorReason, MaxErrorBytes),
+				OccurredAt:   now,
+			}); enqueueErr != nil {
+				return enqueueErr
 			}
 			reclaimed++
 		}

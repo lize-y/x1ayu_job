@@ -13,8 +13,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+
 	"github.com/lize-y/x1ayu_job/internal/domain/audit"
 	"github.com/lize-y/x1ayu_job/internal/domain/auth"
+	"github.com/lize-y/x1ayu_job/internal/domain/queue"
 	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 	"github.com/lize-y/x1ayu_job/internal/platform/config"
 	"github.com/lize-y/x1ayu_job/internal/platform/db"
@@ -58,6 +62,10 @@ func run() error {
 		}
 		logger.InfoContext(ctx, "数据库迁移执行完成")
 	}
+	if riverMigrateErr := queue.RunMigrations(ctx, pool); riverMigrateErr != nil {
+		return riverMigrateErr
+	}
+	logger.InfoContext(ctx, "River 队列表迁移执行完成")
 
 	authStore := auth.NewStore(pool)
 	auditLogger := audit.New(pool)
@@ -75,18 +83,62 @@ func run() error {
 		logger.WarnContext(ctx, "未设置 ADMIN_INIT_PASSWORD，跳过初始管理员创建")
 	}
 
-	schedulerStore := scheduler.NewStore(pool)
+	alertStore, alertStoreErr := queue.NewAlertStoreWithConfig(queue.AlertStoreConfig{
+		Pool:    pool,
+		Timeout: cfg.DingTalkTimeout,
+		AppEnv:  cfg.AppEnv,
+		Logger:  logger,
+	})
+	if alertStoreErr != nil {
+		return alertStoreErr
+	}
+	alertWorker, workerErr := queue.NewAlertWorker(queue.AlertWorkerConfig{
+		Settings: alertStore,
+		Pool:     pool,
+		Logger:   logger,
+		AppEnv:   cfg.AppEnv,
+		Timeout:  cfg.DingTalkTimeout,
+	})
+	if workerErr != nil {
+		return workerErr
+	}
+	workers := river.NewWorkers()
+	river.AddWorker(workers, alertWorker)
+
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
 	adminEnabled := cfg.RunMode == config.RunModeAll || cfg.RunMode == config.RunModeAdmin
 	schedulerEnabled := cfg.RunMode == config.RunModeAll || cfg.RunMode == config.RunModeScheduler
+	workerEnabled := cfg.RunMode == config.RunModeAll || cfg.RunMode == config.RunModeWorker
+
+	riverConfig := &river.Config{
+		Logger:          logger,
+		Workers:         workers,
+		MaxAttempts:     5,
+		SoftStopTimeout: 10 * time.Second,
+	}
+	if workerEnabled {
+		maxWorkers := cfg.SchedulerConcurrency
+		if maxWorkers <= 0 {
+			maxWorkers = 8
+		}
+		riverConfig.Queues = map[string]river.QueueConfig{
+			river.QueueDefault: {MaxWorkers: maxWorkers},
+		}
+	}
+	riverClient, riverClientErr := river.NewClient(riverpgxv5.New(pool), riverConfig)
+	if riverClientErr != nil {
+		return fmt.Errorf("admin-api: 初始化 River 客户端失败: %w", riverClientErr)
+	}
+
+	schedulerStore := scheduler.NewStoreWithAlertEnqueuer(pool, queue.NewEnqueuer(riverClient))
 
 	var (
 		httpSrv    *http.Server
 		runnerDone chan struct{}
 	)
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 
 	if adminEnabled {
 		authSvc := auth.NewService(authStore, authStore, auditLogger, auth.SessionConfig{
@@ -102,6 +154,7 @@ func run() error {
 			return renderErr
 		}
 		handler := httpadmin.NewHandler(authSvc, userSvc, roleSvc, menuSvc, schedulerStore, auditLogger, renderer)
+		handler.SetAlerts(alertStore)
 
 		httpSrv = &http.Server{
 			Addr:              cfg.HTTPAddr,
@@ -169,6 +222,16 @@ func run() error {
 		)
 	}
 
+	if workerEnabled {
+		if startErr := riverClient.Start(runCtx); startErr != nil {
+			return fmt.Errorf("admin-api: 启动 River Worker 失败: %w", startErr)
+		}
+		logger.InfoContext(ctx, "River 异步告警 Worker 启动",
+			slog.String("run_mode", cfg.RunMode),
+			slog.Int("max_workers", riverConfig.Queues[river.QueueDefault].MaxWorkers),
+		)
+	}
+
 	var firstErr error
 	select {
 	case <-ctx.Done():
@@ -189,6 +252,14 @@ func run() error {
 	}
 	if runnerDone != nil {
 		<-runnerDone
+	}
+	if workerEnabled {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		stopErr := riverClient.Stop(stopCtx)
+		stopCancel()
+		if stopErr != nil && firstErr == nil {
+			firstErr = fmt.Errorf("admin-api: 停止 River Worker 失败: %w", stopErr)
+		}
 	}
 
 	if firstErr != nil {
