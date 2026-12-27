@@ -33,6 +33,7 @@ func TestPrimerLayoutShellAndThemeLang(t *testing.T) {
 		perms: map[string]bool{
 			perm.EndpointRead: true, perm.JobRead: true, perm.RunRead: true,
 			perm.UserRead: true, perm.RoleRead: true, perm.MenuRead: true,
+			perm.SystemManage: true, perm.AlertRead: true, perm.AuditRead: true,
 		},
 	}
 	router := newPrimerTestRouter(t, authSvc, schedulerSvc)
@@ -53,8 +54,16 @@ func TestPrimerLayoutShellAndThemeLang(t *testing.T) {
 			"x1ayu_job",
 			`class="topbar"`,
 			"调度器在线",
-			`class="lang-switch"`,
-			`id="theme-toggle"`,
+			`class="user-menu"`,
+			"user-menu-panel",
+			"外观主题",
+			"界面语言",
+			"浅色",
+			"深色",
+			`data-theme-option="light"`,
+			`data-theme-option="dark"`,
+			`href="/?lang=zh-CN"`,
+			`href="/?lang=en-US"`,
 			"localStorage",
 			`class="sidebar"`,
 			"调度中心",
@@ -65,12 +74,80 @@ func TestPrimerLayoutShellAndThemeLang(t *testing.T) {
 			`href="/users"`,
 			`href="/roles"`,
 			`href="/menus"`,
+			`href="/alerts"`,
+			`href="/audit"`,
 			`action="/logout"`,
 			`/static/app.css`,
 			"最近执行记录",
 		} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("页面缺少 %q", want)
+			}
+		}
+		for _, notWant := range []string{
+			`id="theme-toggle"`,
+			`class="sidebar-footer"`,
+			`class="sidebar-user"`,
+		} {
+			if strings.Contains(body, notWant) {
+				t.Fatalf("新版顶栏布局不应再渲染 %q", notWant)
+			}
+		}
+	})
+
+	t.Run("顶栏仅保留调度器胶囊与头像下拉触发按钮", func(t *testing.T) {
+		t.Parallel()
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", http.NoBody)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		body := rec.Body.String()
+		topbarStart := strings.Index(body, `<header class="topbar">`)
+		topbarEnd := strings.Index(body, `</header>`)
+		if topbarStart < 0 || topbarEnd < topbarStart {
+			t.Fatal("缺少顶栏结构")
+		}
+		topbar := body[topbarStart:topbarEnd]
+		for _, notWant := range []string{`class="lang-switch"`, `class="theme-toggle"`} {
+			if strings.Contains(topbar, notWant) {
+				t.Fatalf("顶栏外部不应包含 %q", notWant)
+			}
+		}
+		if strings.Count(topbar, `class="topbar-pill"`) != 1 {
+			t.Fatalf("顶栏应只保留一个调度器在线胶囊，实际=%s", topbar)
+		}
+		if !strings.Contains(topbar, `class="user-menu-trigger"`) {
+			t.Fatalf("顶栏应包含头像下拉触发按钮: %s", topbar)
+		}
+	})
+
+	t.Run("侧栏系统管理包含告警配置与审计日志入口", func(t *testing.T) {
+		t.Parallel()
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/audit", http.NoBody)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		body := rec.Body.String()
+		for _, want := range []string{`href="/alerts"`, `href="/audit"`, `class="nav-link is-active" href="/audit"`, "告警配置", "审计日志"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("侧边栏缺少 %q", want)
+			}
+		}
+	})
+
+	t.Run("无告警与审计权限时隐藏对应侧栏入口", func(t *testing.T) {
+		t.Parallel()
+		limitedAuth := &fakeAuthAPI{
+			session: testSession(),
+			allowed: true,
+			perms:   map[string]bool{perm.UserRead: true},
+		}
+		limitedRouter := newPrimerTestRouter(t, limitedAuth, &fakeSchedulerAPI{})
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/users", http.NoBody)
+		rec := httptest.NewRecorder()
+		limitedRouter.ServeHTTP(rec, req)
+		body := rec.Body.String()
+		for _, notWant := range []string{`href="/alerts"`, `href="/audit"`} {
+			if strings.Contains(body, notWant) {
+				t.Fatalf("无权限时不应渲染 %q", notWant)
 			}
 		}
 	})
@@ -82,7 +159,7 @@ func TestPrimerLayoutShellAndThemeLang(t *testing.T) {
 		router.ServeHTTP(rec, req)
 
 		body := rec.Body.String()
-		for _, want := range []string{`lang="en-US"`, `class="lang-option is-active" href="/?lang=en-US"`, "Scheduler online", "Overview"} {
+		for _, want := range []string{`lang="en-US"`, `class="segmented-item is-active" href="/?lang=en-US"`, "Scheduler online", "Overview"} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("英文页面缺少 %q", want)
 			}
@@ -162,20 +239,29 @@ func TestEndpointsTaskCountAndViewJobsLink(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		"order-center · 订单中心",
+		"order-center",
+		"订单中心网关",
 		"2 个任务",
 		"1 个任务",
-		"查看任务",
 		`href="/jobs?project_id=order-center"`,
 		`href="/jobs?project_id=billing-core"`,
 		"https://gw.order.internal",
-		"超时 5000ms",
 		"ACTIVE",
 		"DISABLED",
+		`class="btn btn-secondary btn-small" href="/jobs?project_id=order-center">任务</a>`,
+		`data-open-dialog="endpoint-create-dialog"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("接入点页面缺少 %q", want)
 		}
+	}
+	if !strings.Contains(body, `<dialog class="modal-dialog modal-wide" id="endpoint-create-dialog"`) {
+		t.Fatal("注册接入点应使用原生 dialog 弹窗")
+	}
+	if !strings.Contains(body, `name="alert_mode" value="follow" checked`) ||
+		!strings.Contains(body, `name="alert_mode" value="custom"`) ||
+		!strings.Contains(body, `name="alert_mode" value="off"`) {
+		t.Fatal("注册接入点弹窗应包含告警通知三选一字段")
 	}
 }
 
@@ -209,23 +295,26 @@ func TestJobsFilteredByProjectQuery(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		"order-center (2)",
-		"billing-core (1)",
-		`class="tab is-active" href="/jobs?project_id=order-center"`,
-		"所属接入点：order-center · 订单中心",
-		"https://gw.order.internal",
-		"HMAC k_order",
-		"超时 5000ms",
+		`<form class="endpoint-select-form" method="get" action="/jobs">`,
+		`<option value="order-center" selected>order-center (2)</option>`,
+		`<option value="billing-core">billing-core (1)</option>`,
+		`https://gw.order.internal`,
+		`k_order`,
+		`5000ms`,
 		"close-unpaid-orders",
 		"manual-sync-sku",
-		"order-center 任务列表（2）",
 		"同步 200",
 		"异步 202",
-		"手动触发",
+		`class="btn btn-small" type="submit">触发</button>`,
+		`data-open-dialog="job-create-dialog"`,
+		`<dialog class="modal-dialog modal-wide" id="job-create-dialog"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("任务定义页面缺少 %q", want)
 		}
+	}
+	if strings.Contains(body, `class="tab is-active"`) {
+		t.Fatal("任务定义页不应再渲染横向接入点 Tab")
 	}
 	if strings.Contains(body, "daily-reconcile") {
 		t.Fatal("按接入点筛选后不应展示其他接入点的任务")
@@ -234,7 +323,7 @@ func TestJobsFilteredByProjectQuery(t *testing.T) {
 		t.Fatal("新建任务表单应默认选中当前接入点")
 	}
 
-	t.Run("切换接入点 Tab 仅展示该接入点任务", func(t *testing.T) {
+	t.Run("切换接入点下拉仅展示该接入点任务", func(t *testing.T) {
 		t.Parallel()
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/jobs?project_id=billing-core", http.NoBody)
 		rec := httptest.NewRecorder()
@@ -243,11 +332,23 @@ func TestJobsFilteredByProjectQuery(t *testing.T) {
 		if !strings.Contains(body, "daily-reconcile") {
 			t.Fatal("应展示 billing-core 的任务")
 		}
-		if strings.Contains(body, "close-unpaid-orders") {
+		// 下拉选择器包含所有接入点选项，任务表格仅展示当前选中接入点的任务。
+		tableStart := strings.Index(body, `id="jobs-table"`)
+		if tableStart < 0 {
+			t.Fatal("缺少 jobs-table 区域")
+		}
+		if strings.Contains(body[tableStart:], `<div class="cell-main">close-unpaid-orders</div>`) {
 			t.Fatal("不应展示 order-center 的任务")
 		}
-		if !strings.Contains(body, `class="tab is-active" href="/jobs?project_id=billing-core"`) {
-			t.Fatal("billing-core Tab 应处于激活态")
+		if !strings.Contains(body, `class="endpoint-select-form" method="get" action="/jobs"`) {
+			t.Fatal("应渲染接入点下拉选择器表单")
+		}
+		if !strings.Contains(body, `<option value="order-center">order-center (2)</option>`) ||
+			!strings.Contains(body, `<option value="billing-core" selected>billing-core (1)</option>`) {
+			t.Fatal("接入点下拉应包含全部接入点并选中当前项目")
+		}
+		if !strings.Contains(body, `<option value="billing-core" selected>billing-core (1)</option>`) {
+			t.Fatal("billing-core 应处于下拉选中态")
 		}
 	})
 }
@@ -337,7 +438,7 @@ func TestRunsTabsAndAttemptsPanel(t *testing.T) {
 		"等待重试",
 		"异步运行中",
 		"死信队列",
-		"接入点：全部",
+		`<span class="filter-select-label">按接入点筛选</span>`,
 		"run-1",
 		"tr_1",
 		"投递明细",
@@ -345,6 +446,11 @@ func TestRunsTabsAndAttemptsPanel(t *testing.T) {
 		"Attempt #2",
 		"RETRYABLE_ERR",
 		"HTTP 200",
+		`<th>状态</th>`,
+		`<th>任务</th>`,
+		`<th>接入点</th>`,
+		`<th>Run ID</th>`,
+		`<th>尝试 / HTTP</th>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("执行记录页面缺少 %q", want)

@@ -12,8 +12,9 @@ import (
 // RolesPage 为角色管理页面视图数据。
 type RolesPage struct {
 	BasePage
-	Roles []auth.Role
-	Menus []auth.Menu
+	Roles    []auth.Role
+	Menus    []auth.Menu
+	MenuRows []MenuRowView
 }
 
 func (h *Handler) handleListRoles(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +132,7 @@ func (h *Handler) loadRolesPage(r *http.Request, message, errorMessage string) (
 	base.Message = message
 	base.Error = errorMessage
 
+	// 预置菜单树与权限数由存储层维护，页面仅消费树形/扁平查询结果。
 	roles, err := h.roles.ListRoles(r.Context())
 	if err != nil {
 		return RolesPage{}, fmt.Errorf("admin: 查询角色列表失败: %w", err)
@@ -139,7 +141,15 @@ func (h *Handler) loadRolesPage(r *http.Request, message, errorMessage string) (
 	if err != nil {
 		return RolesPage{}, fmt.Errorf("admin: 查询菜单列表失败: %w", err)
 	}
-	return RolesPage{BasePage: base, Roles: roles, Menus: menus}, nil
+	tree, treeErr := h.menus.ListTree(r.Context())
+	menuRows := make([]MenuRowView, 0)
+	if treeErr == nil {
+		for i := range tree {
+			node := tree[i]
+			menuRows = append(menuRows, menuRowView(node, 0, "", base.Permissions, base.Locale))
+		}
+	}
+	return RolesPage{BasePage: base, Roles: roles, Menus: menus, MenuRows: menuRows}, nil
 }
 
 func (h *Handler) renderRolesPage(w http.ResponseWriter, r *http.Request, fragment string, status int, page RolesPage) {

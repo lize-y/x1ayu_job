@@ -1,0 +1,62 @@
+{{define "content"}}
+<div class="page-header">
+  <div class="page-header-title">
+    <h1 class="page-title">{{t .Locale "nav.audit"}}</h1>
+  </div>
+  <div class="page-actions">
+    <form id="audit-filter" class="filter-bar" method="get" action="/audit" hx-get="/audit" hx-target="#audit-table" hx-swap="outerHTML" hx-push-url="true">
+      <label class="filter-select">
+        <span class="filter-select-label">{{t .Locale "audit.filter.action"}}</span>
+        <select class="select select-sm" name="action" aria-label="{{t .Locale "audit.filter.action"}}">
+          <option value="">{{t .Locale "audit.filter.all"}}</option>
+          {{range .ActionOptions}}
+          <option value="{{.}}"{{if eq . $.Filter.Action}} selected{{end}}>{{.}}</option>
+          {{end}}
+        </select>
+      </label>
+      <input class="input search-input" type="search" name="q" value="{{.Filter.Keyword}}" placeholder="{{t .Locale "audit.search_placeholder"}}" aria-label="{{t .Locale "audit.search_placeholder"}}">
+      <button class="btn" type="submit">{{t .Locale "audit.query"}}</button>
+    </form>
+  </div>
+</div>
+
+<section class="card">
+  {{template "audit_table" .}}
+</section>
+{{end}}
+
+{{define "audit_table"}}
+<div id="audit-table">
+  {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
+  {{if .Logs}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>{{t .Locale "audit.col.time"}}</th>
+          <th>{{t .Locale "audit.col.actor"}}</th>
+          <th>{{t .Locale "audit.col.action"}}</th>
+          <th>{{t .Locale "audit.col.target"}}</th>
+          <th>{{t .Locale "audit.col.summary"}}</th>
+          <th class="col-time">{{t .Locale "audit.col.trace_id"}}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Logs}}
+        <tr>
+          <td class="col-time"><time title="{{formatTime .CreatedAt}}">{{formatClock .CreatedAt}}</time></td>
+          <td><span class="cell-main">{{if .ActorUsername}}{{.ActorUsername}}{{else}}-{{end}}</span></td>
+          <td><span class="{{actionPill .Action}}">{{auditActionLabel .Action}}</span></td>
+          <td><span class="chip">{{if .TargetID}}{{.TargetID}}{{else}}{{.TargetType}}{{end}}</span></td>
+          <td class="cell-muted">{{auditSummary $.Locale .}}</td>
+          <td class="col-time"><span class="chip">{{if .TraceID}}{{.TraceID}}{{else}}-{{end}}</span></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="table-empty">{{t .Locale "audit.empty"}}</div>
+  {{end}}
+</div>
+{{end}}

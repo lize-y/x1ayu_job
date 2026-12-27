@@ -2,20 +2,22 @@
 <div class="page-header">
   <div class="page-header-title">
     <h1 class="page-title">{{t .Locale "nav.runs"}}</h1>
-    <p class="page-subtitle">{{t .Locale "runs.subtitle"}}</p>
   </div>
   <div class="page-actions">
     {{$status := .Filter.Status}}
-    <form id="runs-filter" class="filter-bar" hx-get="/runs" hx-target="#runs-table" hx-swap="outerHTML" hx-push-url="true">
-      <select class="select select-sm" name="project_id" aria-label="{{t .Locale "runs.filter_project"}}">
-        <option value="">{{t .Locale "runs.project_all"}}</option>
-        {{range .Endpoints}}
-        <option value="{{.ProjectID}}"{{if eq .ProjectID $.Filter.ProjectID}} selected{{end}}>{{.ProjectID}}</option>
-        {{end}}
-      </select>
-      <input class="input search-input" type="text" name="job_key" value="{{.Filter.JobKey}}" placeholder="{{t .Locale "runs.search_placeholder"}}">
+    <form id="runs-filter" class="filter-bar" method="get" action="/runs" hx-get="/runs" hx-target="#runs-table" hx-swap="outerHTML" hx-push-url="true">
+      <label class="filter-select">
+        <span class="filter-select-label">{{t .Locale "runs.filter_project"}}</span>
+        <select class="select select-sm" name="project_id" aria-label="{{t .Locale "runs.filter_project"}}">
+          <option value="">{{t .Locale "runs.project_all"}}</option>
+          {{range .Endpoints}}
+          <option value="{{.ProjectID}}"{{if eq .ProjectID $.Filter.ProjectID}} selected{{end}}>{{.ProjectID}}</option>
+          {{end}}
+        </select>
+      </label>
+      <input class="input search-input" type="search" name="job_key" value="{{.Filter.JobKey}}" placeholder="{{t .Locale "runs.search_placeholder"}}" aria-label="{{t .Locale "runs.search_placeholder"}}">
       <input type="hidden" name="status" value="{{$status}}">
-      <button class="btn btn-secondary" type="submit">{{t .Locale "common.refresh"}}</button>
+      <button class="btn" type="submit">{{t .Locale "common.query"}}</button>
     </form>
   </div>
 </div>
@@ -32,16 +34,17 @@
 </section>
 
 {{if .SelectedRun}}
-<section class="panel" style="margin-top:14px;">
+<section class="panel panel-attempts" style="margin-top:14px;">
   <div class="panel-header">
-    <span class="panel-title">{{t .Locale "runs.attempts_title"}} · {{.SelectedRun.ProjectID}} / {{.SelectedRun.JobKey}}（{{.SelectedRun.RunID}}）</span>
-    <span class="panel-meta">X-Trace-ID: {{.SelectedRun.TraceID}}</span>
+    <span class="panel-title">{{t .Locale "runs.attempts_title"}} · {{.SelectedRun.RunID}}</span>
+    <span class="panel-meta">{{t .Locale "runs.trace"}}: {{if .SelectedRun.TraceID}}{{.SelectedRun.TraceID}}{{else}}-{{end}}</span>
   </div>
   {{range .SelectedAttempts}}
   <div class="attempt-row">
     <span class="attempt-title">Attempt #{{.Attempt}}</span>
     <span class="{{outcomePill .Outcome}}"><span class="pill-dot"></span>{{.Outcome}}</span>
-    <span class="attempt-summary">HTTP {{.HTTPStatus}} · {{.DurationMS}}ms{{if .ErrorMessage}} · {{.ErrorMessage}}{{end}}</span>
+    <span class="attempt-summary">{{if .ErrorMessage}}{{.ErrorMessage}}{{else if .ResponseSummary}}{{.ResponseSummary}}{{else}}-{{end}}</span>
+    <span class="attempt-result">HTTP {{.HTTPStatus}} · {{.DurationMS}}ms</span>
   </div>
   {{else}}
   <div class="muted-sm">{{t .Locale "runs.attempts_empty"}}</div>
@@ -54,28 +57,47 @@
 <div id="runs-table">
   {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
   {{if .Message}}<div class="alert alert-success" role="status">{{.Message}}</div>{{end}}
-  <div class="card-header">
-    <span class="card-title">{{t .Locale "runs.list_title"}}（{{len .Runs}}）</span>
-    <span class="card-hint">{{t .Locale "runs.list_hint"}}</span>
-  </div>
-  {{range .Runs}}
-  <div class="run-row{{if eq .RunID $.SelectedRunID}} is-selected{{end}}">
-    <div>
-      <span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span>
-    </div>
-    <div class="run-row-main">
-      <div class="run-row-title">{{.ProjectID}} / {{.JobKey}} · {{.RunID}}</div>
-      <div class="run-row-sub">{{formatTime .CreatedAt}}{{if .IsReplay}} · REPLAY{{end}}</div>
-    </div>
-    <div class="run-row-trace">
-      <span class="chip">{{if .TraceID}}{{.TraceID}}{{else}}-{{end}}</span>
-    </div>
-    <div class="run-row-result {{if eq .Status "SUCCEEDED"}}text-success{{else if eq .Status "DEAD"}}text-danger{{else if eq .Status "ACCEPTED"}}text-info{{else if eq .Status "RETRY_WAIT"}}text-warn{{end}}">
-      {{.Attempt}}/{{.MaxRetries}} · HTTP {{formatIntPtr .LastHTTPStatus}}
-    </div>
-    <div class="run-row-action">
-      <a class="btn btn-secondary btn-small" href="/runs/{{pathEscape .RunID}}">{{t $.Locale "runs.detail"}}</a>
-    </div>
+  {{if .Runs}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>{{t .Locale "runs.col.status"}}</th>
+          <th>{{t .Locale "runs.col.job"}}</th>
+          <th>{{t .Locale "runs.col.endpoint"}}</th>
+          <th>{{t .Locale "runs.col.run_id"}}</th>
+          <th>{{t .Locale "runs.col.attempt_http"}}</th>
+          <th class="col-actions">{{t .Locale "runs.col.actions"}}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Runs}}
+        <tr class="{{if eq .RunID $.SelectedRunID}}is-selected{{end}}">
+          <td><span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span></td>
+          <td>
+            <div class="cell-main">{{.JobKey}}</div>
+            {{if .IsReplay}}<div class="cell-sub">REPLAY</div>{{end}}
+          </td>
+          <td><span class="cell-muted">{{.ProjectID}}</span></td>
+          <td><span class="chip">{{.RunID}}</span></td>
+          <td class="cell-result {{if eq .Status "SUCCEEDED"}}text-success{{else if eq .Status "DEAD"}}text-danger{{else if eq .Status "ACCEPTED"}}text-info{{else if eq .Status "RETRY_WAIT"}}text-warn{{end}}">
+            {{.Attempt}}/{{.MaxRetries}} · HTTP {{formatIntPtr .LastHTTPStatus}}
+          </td>
+          <td class="col-actions">
+            <div class="row-actions">
+              <a class="btn btn-secondary btn-small" href="/runs/{{pathEscape .RunID}}">{{t $.Locale "runs.detail"}}</a>
+              {{if and (eq .Status "DEAD") (hasPerm $.Permissions "run:replay")}}
+              <form class="inline-form" method="post" action="/runs/{{pathEscape .RunID}}/replay" hx-post="/runs/{{pathEscape .RunID}}/replay" hx-target="#runs-table" hx-swap="outerHTML">
+                <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+                <button class="btn btn-danger btn-small" type="submit">{{t $.Locale "runs.replay"}}</button>
+              </form>
+              {{end}}
+            </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
   </div>
   {{else}}
   <div class="table-empty">{{t .Locale "runs.empty"}}</div>

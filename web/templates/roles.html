@@ -2,82 +2,118 @@
 <div class="page-header">
   <div class="page-header-title">
     <h1 class="page-title">{{t .Locale "nav.roles"}}</h1>
-    <p class="page-subtitle">{{t .Locale "roles.subtitle"}}</p>
   </div>
   <div class="page-actions">
     {{if hasPerm .Permissions "role:write"}}
-    <a class="btn" href="#role-create">{{t .Locale "roles.create"}}</a>
+    <button type="button" class="btn" data-open-dialog="role-create-dialog">{{t .Locale "roles.create"}}</button>
     {{end}}
   </div>
 </div>
 
-{{if hasPerm .Permissions "role:write"}}
-<details class="card" id="role-create" style="margin-bottom:16px;">
-  <summary class="card-header" style="cursor:pointer;list-style:none;">
-    <span class="card-title">{{t .Locale "roles.create"}}</span>
-    <span class="card-hint">{{t .Locale "roles.create_hint"}}</span>
-  </summary>
-  <div class="card-body">
-    <form class="form-grid" hx-post="/roles" hx-target="#roles-table" hx-swap="outerHTML">
-      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-      <label class="field"><span class="field-label">{{t .Locale "roles.field.code"}}</span><input class="input" type="text" name="code" required></label>
-      <label class="field"><span class="field-label">{{t .Locale "roles.field.name"}}</span><input class="input" type="text" name="name" required></label>
-      <label class="field"><span class="field-label">{{t .Locale "roles.field.description"}}</span><input class="input" type="text" name="description"></label>
-      <div class="field" style="justify-content:flex-end;"><button class="btn" type="submit">{{t .Locale "roles.create"}}</button></div>
-    </form>
-  </div>
-</details>
-{{end}}
-
 <section class="card">
   {{template "roles_table" .}}
 </section>
+
+{{if hasPerm .Permissions "role:write"}}
+<dialog class="modal-dialog" id="role-create-dialog" aria-labelledby="role-create-title">
+  <form hx-post="/roles" hx-target="#roles-table" hx-swap="outerHTML" method="post" action="/roles">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <header class="dialog-header">
+      <h2 class="dialog-title" id="role-create-title">{{t .Locale "roles.create"}}</h2>
+      <button type="button" class="dialog-close" data-close-dialog aria-label="{{t .Locale "common.close"}}" title="{{t .Locale "common.close"}}">×</button>
+    </header>
+    <div class="dialog-body">
+      <div class="form-grid">
+        <label class="field"><span class="field-label">{{t .Locale "roles.field.code"}}</span><input class="input" type="text" name="code" placeholder="scheduler_operator" required></label>
+        <label class="field"><span class="field-label">{{t .Locale "roles.field.name"}}</span><input class="input" type="text" name="name" placeholder="调度运维" required></label>
+        <label class="field field-full"><span class="field-label">{{t .Locale "roles.field.description"}}</span><input class="input" type="text" name="description"></label>
+      </div>
+    </div>
+    <footer class="dialog-footer">
+      <button type="button" class="btn btn-secondary" data-close-dialog>{{t .Locale "common.cancel"}}</button>
+      <button class="btn" type="submit">{{t .Locale "roles.create"}}</button>
+    </footer>
+  </form>
+</dialog>
+{{end}}
 {{end}}
 
 {{define "roles_table"}}
 <div id="roles-table">
   {{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
   {{if .Message}}<div class="alert alert-success" role="status">{{.Message}}</div>{{end}}
-  <div class="card-header">
-    <span class="card-title">{{t .Locale "roles.list_title"}}（{{len .Roles}}）</span>
-    <span class="card-hint">{{t .Locale "roles.list_hint"}}</span>
-  </div>
-  {{range .Roles}}
-  <div class="entity-row">
-    <div>
-      <div class="entity-row-title">{{.Code}} · {{.Name}}</div>
-      <div class="entity-row-sub">{{if .Description}}{{.Description}}{{else}}-{{end}}</div>
-    </div>
-    <div class="entity-row-chip">
-      <span class="chip">{{len .MenuIDs}} {{t $.Locale "roles.permissions_unit"}}</span>
-    </div>
-    <div>
-      <span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span>
-    </div>
-    <div class="entity-row-actions">
-      {{if hasPerm $.Permissions "role:write"}}
-      {{$role := .}}
-      <details class="inline-details">
-        <summary class="btn btn-secondary">{{t $.Locale "roles.configure"}}</summary>
-        <div class="inline-details-body">
-          <form class="form-stack" hx-post="/roles/{{.ID}}/menus" hx-target="#roles-table" hx-swap="outerHTML">
-            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-            <div class="checkbox-grid">
-              {{range $.Menus}}
-              <label class="checkbox-item"><input type="checkbox" name="menu_ids" value="{{.ID}}"{{if hasID $role.MenuIDs .ID}} checked{{end}}>{{.Name}}（<code>{{.PermCode}}</code>）</label>
+  {{if .Roles}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>{{t .Locale "roles.col.code"}}</th>
+          <th>{{t .Locale "roles.col.name"}}</th>
+          <th>{{t .Locale "roles.col.permissions"}}</th>
+          <th>{{t .Locale "roles.col.status"}}</th>
+          <th class="col-actions">{{t .Locale "roles.col.actions"}}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Roles}}
+        <tr>
+          <td><span class="cell-main">{{.Code}}</span></td>
+          <td>{{.Name}}</td>
+          <td><span class="chip">{{len .MenuIDs}} {{t $.Locale "roles.permissions_unit"}}</span></td>
+          <td><span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span></td>
+          <td class="col-actions">
+            <div class="row-actions">
+              {{if hasPerm $.Permissions "role:write"}}
+              <button type="button" class="btn btn-secondary btn-small" data-open-dialog="role-menus-{{.ID}}">{{t $.Locale "roles.configure" }}</button>
+              {{else}}
+              <span class="muted-sm">{{t $.Locale "roles.bound"}} {{len .MenuIDs}} {{t $.Locale "roles.permissions_unit"}}</span>
               {{end}}
             </div>
-            <div><button class="btn btn-small" type="submit">{{t $.Locale "common.save"}}</button></div>
-          </form>
-        </div>
-      </details>
-      {{else}}
-      <span class="muted-sm">{{t $.Locale "roles.bound"}} {{len .MenuIDs}} {{t $.Locale "roles.permissions_unit"}}</span>
-      {{end}}
-    </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
   </div>
   {{else}}
-  <div class="table-empty">{{t $.Locale "roles.empty"}}</div>
+  <div class="table-empty">{{t .Locale "roles.empty"}}</div>
+  {{end}}
+  {{if hasPerm .Permissions "role:write"}}
+  {{range .Roles}}
+  {{$role := .}}
+  <dialog class="modal-dialog" id="role-menus-{{.ID}}" aria-labelledby="role-menus-title-{{.ID}}">
+    <form hx-post="/roles/{{.ID}}/menus" hx-target="#roles-table" hx-swap="outerHTML" method="post" action="/roles/{{.ID}}/menus">
+      <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+      <header class="dialog-header">
+        <h2 class="dialog-title" id="role-menus-title-{{.ID}}">{{t $.Locale "roles.configure_title" .Code}}</h2>
+        <button type="button" class="dialog-close" data-close-dialog aria-label="{{t $.Locale "common.close"}}" title="{{t $.Locale "common.close"}}">×</button>
+      </header>
+      <div class="dialog-body">
+        <div class="form-grid">
+          <label class="field"><span class="field-label">{{t $.Locale "roles.field.code"}}</span><input class="input" type="text" value="{{.Code}}" readonly></label>
+          <label class="field"><span class="field-label">{{t $.Locale "roles.field.name"}}</span><input class="input" type="text" value="{{.Name}}" readonly></label>
+        </div>
+        <div class="form-section">
+          <span class="field-label">{{t $.Locale "roles.menu_tree"}}</span>
+          <div class="perm-tree">
+            {{range $.Menus}}
+            <label class="perm-tree-item">
+              <input type="checkbox" name="menu_ids" value="{{.ID}}"{{if hasID $role.MenuIDs .ID}} checked{{end}}>
+              <span class="perm-tree-name">{{.Name}}</span>
+              <span class="{{if eq .Type "BUTTON"}}pill pill-warn{{else}}pill pill-info{{end}}"><span class="pill-dot"></span>{{.Type}}</span>
+              <span class="chip perm-tree-code">{{.PermCode}}</span>
+            </label>
+            {{end}}
+          </div>
+        </div>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="btn btn-secondary" data-close-dialog>{{t $.Locale "common.cancel"}}</button>
+        <button class="btn" type="submit">{{t $.Locale "roles.save_permissions"}}</button>
+      </footer>
+    </form>
+  </dialog>
+  {{end}}
   {{end}}
 </div>
 {{end}}

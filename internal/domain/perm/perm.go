@@ -9,6 +9,10 @@ const (
 	SystemManage = "system:manage"
 	// AuditRead 审计日志查看权限码。
 	AuditRead = "audit:read"
+	// AlertRead 告警配置查看权限码，供后续告警迁移预置对齐。
+	AlertRead = "alert:read"
+	// AlertWrite 告警配置修改权限码，供后续告警迁移预置对齐。
+	AlertWrite = "alert:write"
 )
 
 // 用户管理相关权限码。

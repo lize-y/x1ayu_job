@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 )
 
 type fakeAuthAPI struct {
+	mu          sync.Mutex
 	session     auth.Session
 	authErr     error
 	allowed     bool
@@ -63,8 +65,10 @@ func (f *fakeAuthAPI) Authenticate(_ context.Context, _ *http.Request) (auth.Ses
 }
 
 func (f *fakeAuthAPI) HasPermission(_ context.Context, userID int64, permCode string) (bool, error) {
+	f.mu.Lock()
 	f.gotUserID = userID
 	f.gotPermCode = permCode
+	f.mu.Unlock()
 	if f.hasPermErr != nil {
 		return false, f.hasPermErr
 	}
@@ -123,7 +127,12 @@ func (f *fakeUserAPI) ListUsers(_ context.Context) ([]auth.User, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	return f.users, nil
+	result := make([]auth.User, len(f.users))
+	for i := range f.users {
+		result[i] = f.users[i]
+		result[i].Roles = append([]auth.Role(nil), f.users[i].Roles...)
+	}
+	return result, nil
 }
 
 func (f *fakeUserAPI) AssignRoles(_ context.Context, actor auth.Actor, userID int64, roleIDs []int64) error {
@@ -163,7 +172,9 @@ func (f *fakeRoleAPI) ListRoles(_ context.Context) ([]auth.Role, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	return f.roles, nil
+	result := make([]auth.Role, len(f.roles))
+	copy(result, f.roles)
+	return result, nil
 }
 
 func (f *fakeRoleAPI) AssignMenus(_ context.Context, _ auth.Actor, roleID int64, menuIDs []int64) error {
@@ -202,7 +213,9 @@ func (f *fakeMenuAPI) List(_ context.Context) ([]auth.Menu, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	return f.menus, nil
+	result := make([]auth.Menu, len(f.menus))
+	copy(result, f.menus)
+	return result, nil
 }
 
 func (f *fakeMenuAPI) ListTree(_ context.Context) ([]auth.Menu, error) {
@@ -210,7 +223,27 @@ func (f *fakeMenuAPI) ListTree(_ context.Context) ([]auth.Menu, error) {
 	if f.treeErr != nil {
 		return nil, f.treeErr
 	}
-	return f.trees, nil
+	result := make([]auth.Menu, len(f.trees))
+	for i := range f.trees {
+		result[i] = cloneMenu(f.trees[i])
+	}
+	return result, nil
+}
+
+// cloneMenu 深拷贝菜单节点及其子节点，避免模板渲染期间与测试并发写入共享切片。
+func cloneMenu(node auth.Menu) auth.Menu {
+	cloned := node
+	if node.ParentID != nil {
+		parent := *node.ParentID
+		cloned.ParentID = &parent
+	}
+	if len(node.Children) > 0 {
+		cloned.Children = make([]auth.Menu, len(node.Children))
+		for i := range node.Children {
+			cloned.Children[i] = cloneMenu(node.Children[i])
+		}
+	}
+	return cloned
 }
 
 func testSession() auth.Session {
@@ -343,7 +376,7 @@ func TestAdminRBACRoutes(t *testing.T) {
 			path:            "/",
 			wantStatus:      http.StatusOK,
 			wantContentType: "text/html",
-			wantBody:        []string{"<!doctype html>", "概览", perm.UserRead, perm.RoleRead},
+			wantBody:        []string{"<!doctype html>", "概览", `class="kpi-grid"`, "最近执行记录", `data-semantic="light"`},
 		},
 	}
 

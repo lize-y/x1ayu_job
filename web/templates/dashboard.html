@@ -2,7 +2,6 @@
 <div class="page-header">
   <div class="page-header-title">
     <h1 class="page-title">{{t .Locale "nav.dashboard"}}</h1>
-    <p class="page-subtitle">{{t .Locale "dashboard.subtitle"}}</p>
   </div>
   <div class="page-actions">
     <a class="btn btn-secondary" href="/">{{t .Locale "common.refresh"}}</a>
@@ -17,7 +16,6 @@
       <span class="kpi-value">{{.Stats.EndpointTotal}}</span>
       <span class="pill pill-success"><span class="pill-dot"></span>{{t .Locale "dashboard.kpi.endpoints_active"}} {{.Stats.EndpointActive}}</span>
     </div>
-    <span class="kpi-sub">{{t .Locale "dashboard.kpi.endpoints_sub"}}</span>
   </div>
   <div class="kpi-card">
     <span class="kpi-label">{{t .Locale "dashboard.kpi.jobs"}}</span>
@@ -25,15 +23,13 @@
       <span class="kpi-value">{{.Stats.JobEnabled}}</span>
       <span class="pill pill-info"><span class="pill-dot"></span>{{t .Locale "dashboard.kpi.jobs_total"}} {{.Stats.JobTotal}}</span>
     </div>
-    <span class="kpi-sub">{{t .Locale "dashboard.kpi.jobs_sub"}}</span>
   </div>
   <div class="kpi-card">
     <span class="kpi-label">{{t .Locale "dashboard.kpi.runs"}}</span>
     <div class="kpi-row">
       <span class="kpi-value">{{.Stats.RunTotal}}</span>
-      <span class="pill pill-success"><span class="pill-dot"></span>{{.Stats.RunSucceeded}} SUCCEEDED</span>
+      <span class="pill pill-success"><span class="pill-dot"></span>SUCCEEDED {{.Stats.RunSucceeded}}</span>
     </div>
-    <span class="kpi-sub">ACCEPTED {{.Stats.RunAccepted}} · RETRY_WAIT {{.Stats.RunRetryWait}}</span>
   </div>
   <div class="kpi-card">
     <span class="kpi-label">{{t .Locale "dashboard.kpi.dead"}}</span>
@@ -41,44 +37,43 @@
       <span class="kpi-value">{{.Stats.RunDead}}</span>
       <span class="pill pill-danger"><span class="pill-dot"></span>{{t .Locale "dashboard.kpi.dead_replay"}}</span>
     </div>
-    <span class="kpi-sub">{{t .Locale "dashboard.kpi.dead_sub"}}</span>
   </div>
 </section>
 
 <section class="card">
   <div class="card-header">
     <span class="card-title">{{t .Locale "dashboard.recent"}}</span>
-    <span class="card-hint">{{t .Locale "dashboard.recent_hint"}}</span>
+    <span class="card-hint">ACCEPTED {{.Stats.RunAccepted}} · RETRY_WAIT {{.Stats.RunRetryWait}}</span>
   </div>
   {{if .RecentRuns}}
-  <ul class="run-list">
-    {{range .RecentRuns}}
-    <li class="run-list-item">
-      <div class="run-list-left">
-        <span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span>
-        <a class="run-list-job" href="/runs/{{pathEscape .RunID}}">{{.ProjectID}} / {{.JobKey}}</a>
-      </div>
-      <div class="run-list-right">
-        <span>{{if .LastHTTPStatus}}HTTP {{.LastHTTPStatus}} · {{else}}— · {{end}}{{.Attempt}}/{{.MaxRetries}}</span>
-        <span>{{formatTime .UpdatedAt}}</span>
-      </div>
-    </li>
-    {{end}}
-  </ul>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>{{t .Locale "dashboard.col.status"}}</th>
+          <th>{{t .Locale "dashboard.col.job"}}</th>
+          <th>{{t .Locale "dashboard.col.endpoint"}}</th>
+          <th>{{t .Locale "dashboard.col.result"}}</th>
+          <th class="col-time">{{t .Locale "dashboard.col.time"}}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .RecentRuns}}
+        <tr>
+          <td><span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span></td>
+          <td><a class="cell-main" href="/runs/{{pathEscape .RunID}}">{{.JobKey}}</a></td>
+          <td><span class="chip">{{.ProjectID}}</span></td>
+          <td class="cell-result {{if eq .Status "SUCCEEDED"}}text-success{{else if eq .Status "DEAD"}}text-danger{{else if eq .Status "ACCEPTED"}}text-info{{else if eq .Status "RETRY_WAIT"}}text-warn{{end}}">
+            {{if .LastHTTPStatus}}HTTP {{.LastHTTPStatus}} · {{end}}{{.Attempt}}/{{.MaxRetries}}{{if .IsReplay}} · 重放{{end}}
+          </td>
+          <td class="col-time"><time title="{{formatTime .UpdatedAt}}">{{formatClock .UpdatedAt}}</time></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
   {{else}}
   <div class="table-empty">{{t .Locale "dashboard.recent_empty"}}</div>
   {{end}}
-</section>
-
-<section class="card">
-  <div class="card-header">
-    <span class="card-title">{{t .Locale "dashboard.perms"}}（{{.PermissionCount}}）</span>
-    <span class="card-hint">{{.User.Username}} · {{.User.DisplayName}}</span>
-  </div>
-  <div class="card-body">
-    <div class="checkbox-grid">
-      {{range .PermissionList}}<span class="chip chip-plain">{{.}}</span>{{end}}
-    </div>
-  </div>
 </section>
 {{end}}

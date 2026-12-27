@@ -343,7 +343,7 @@ textarea {
   background: var(--color-status-info-fg);
 }
 
-/* LangSwitch 组件：95x30 圆角 6px，选中段 Canvas/Inset 底 12px/600，未选 Canvas/Default 底 12px/400 */
+/* LangSwitch 组件：仅登录页使用，95x30 圆角 6px */
 .lang-switch {
   display: inline-flex;
   align-items: stretch;
@@ -377,23 +377,28 @@ textarea {
   font-weight: 600;
 }
 
-/* 主题切换按钮：与 LangSwitch 同高 30px */
-.theme-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-sm);
-  background: var(--color-canvas-default);
-  color: var(--color-fg-default);
-  font-size: 14px;
-  cursor: pointer;
+/* 用户头像触发按钮：头像 + Chevron 下拉箭头，28px 高 */
+.user-menu {
+  position: relative;
 }
 
-.theme-toggle:hover {
+.user-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  list-style: none;
+}
+
+.user-menu-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.user-menu-trigger:hover,
+.user-menu[open] .user-menu-trigger {
   background: var(--color-canvas-inset);
 }
 
@@ -411,6 +416,150 @@ textarea {
   font-size: 12px;
   font-weight: 600;
   flex-shrink: 0;
+}
+
+.chevron {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 4px 2px 2px;
+  border-right: 1.5px solid var(--color-fg-muted);
+  border-bottom: 1.5px solid var(--color-fg-muted);
+  transform: rotate(45deg);
+}
+
+/* UserMenuDropdown 组件：宽 236px，圆角 8px，Canvas/Default 底 + Border/Default 边 + 弹层阴影 */
+.user-menu-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 60;
+  width: 236px;
+  padding: 0;
+  background: var(--color-canvas-default);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px rgba(31, 35, 40, 0.12);
+}
+
+.user-menu-account {
+  padding: 12px 14px 10px;
+}
+
+.user-menu-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-fg-default);
+  line-height: 1.3;
+}
+
+.user-menu-handle {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--color-fg-muted);
+}
+
+.user-menu-divider {
+  height: 1px;
+  background: var(--color-border-muted);
+}
+
+.user-menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+}
+
+.user-menu-label {
+  font-size: 12px;
+  color: var(--color-fg-muted);
+  white-space: nowrap;
+}
+
+/* 分段切换控件：Canvas/Subtle 轨道 + 选中项 Canvas/Default 底，12px */
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  background: var(--color-canvas-subtle);
+}
+
+.segmented-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-fg-muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.segmented-item:hover {
+  text-decoration: none;
+  color: var(--color-fg-default);
+}
+
+.segmented-item.is-active {
+  background: var(--color-canvas-default);
+  color: var(--color-fg-default);
+  font-weight: 600;
+  box-shadow: 0 1px 0 rgba(31, 35, 40, 0.06);
+}
+
+.segmented-radio .segmented-item {
+  position: relative;
+}
+
+.segmented-radio .segmented-item input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.segmented-radio .segmented-item:has(input:checked) {
+  background: var(--color-canvas-default);
+  color: var(--color-fg-default);
+  font-weight: 600;
+  box-shadow: 0 1px 0 rgba(31, 35, 40, 0.06);
+}
+
+.user-menu-logout-form {
+  margin: 0;
+}
+
+.user-menu-logout {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 38px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  background: transparent;
+  color: var(--color-status-danger-fg);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.user-menu-logout:hover {
+  background: var(--color-status-danger-bg);
 }
 
 .app-body {
@@ -498,57 +647,7 @@ textarea {
   background: var(--color-accent-fg);
 }
 
-/* 侧栏底部用户区：顶部 1px 分割线，用户名 12px/600，登录名 11px */
-.sidebar-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 12px;
-  margin-top: 12px;
-  border-top: 1px solid var(--color-border-default);
-}
-
-.sidebar-user {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.sidebar-user-name {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--color-fg-default);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sidebar-user-login {
-  font-size: 11px;
-  color: var(--color-fg-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.logout-form {
-  flex-shrink: 0;
-}
-
-.logout-button {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--color-accent-fg);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.logout-button:hover {
-  text-decoration: underline;
-}
+/* 侧栏底部账号区已迁移至右上角头像下拉菜单，原 sidebar-footer 样式移除。 */
 
 /* 内容区：左右内边距 28px，顶部 28px */
 .main {
@@ -563,7 +662,7 @@ textarea {
 
 .page-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 18px;
@@ -576,17 +675,19 @@ textarea {
   min-width: 0;
 }
 
-/* 页标题 22px/600，行高 29px；副标题 13px Fg/Muted */
+.page-title-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+/* 页标题 22px/600，行高 29px */
 .page-title {
   font-size: 22px;
   font-weight: 600;
   line-height: 29px;
   color: var(--color-fg-default);
-}
-
-.page-subtitle {
-  font-size: 13px;
-  color: var(--color-fg-muted);
 }
 
 .page-actions {
@@ -596,6 +697,26 @@ textarea {
   flex-shrink: 0;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+/* 任务定义页接入点下拉选择器 */
+.endpoint-select-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.endpoint-select-label {
+  font-size: 13px;
+  color: var(--color-fg-muted);
+  white-space: nowrap;
+}
+
+.endpoint-select {
+  width: auto;
+  min-width: 150px;
+  height: 34px;
+  font-size: 13px;
 }
 
 /* ---------- 卡片：1px Border/Default、圆角 6px、表头 Canvas/Subtle 高 40px ---------- */
@@ -1675,5 +1796,422 @@ textarea {
   .job-row .job-row-state,
   .entity-row .entity-row-chip {
     display: none;
+  }
+}
+
+/* ---------- 页头小控件与表格列对齐（v2 设计稿） ---------- */
+.search-input {
+  width: 220px;
+}
+
+.filter-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-fg-muted);
+  white-space: nowrap;
+}
+
+.filter-select .select {
+  width: auto;
+  min-width: 92px;
+}
+
+.table .col-actions {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.table .col-time {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+  color: var(--color-fg-muted);
+  font-size: 12px;
+}
+
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+}
+
+.table .cell-muted {
+  color: var(--color-fg-muted);
+  font-size: 12px;
+}
+
+.table .cell-result {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.table tbody tr.is-selected {
+  background: var(--color-row-selected);
+}
+
+.table tbody tr.is-selected:hover {
+  background: var(--color-row-selected);
+}
+
+/* 紧凑接入点信息条 */
+.panel-info-compact {
+  min-height: 40px;
+  padding: 6px 16px;
+  margin-bottom: 12px;
+}
+
+.panel-info-url {
+  font-size: 12px;
+  color: var(--color-fg-muted);
+}
+
+/* 投递明细面板：四列（Attempt | 结果胶囊 | 摘要 | HTTP·耗时） */
+.panel-attempts .attempt-row {
+  grid-template-columns: 90px 140px minmax(0, 1fr) auto;
+}
+
+.attempt-result {
+  color: var(--color-fg-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* ---------- 原生 dialog 弹窗（GitHub Primer 风格，对齐 Modals M1~M6） ---------- */
+dialog.modal-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-canvas-default);
+  color: var(--color-fg-default);
+  box-shadow: 0 8px 24px rgba(31, 35, 40, 0.15);
+  overflow: hidden;
+}
+
+dialog.modal-dialog.modal-wide {
+  width: min(680px, calc(100vw - 32px));
+}
+
+dialog.modal-dialog::backdrop {
+  background: rgba(31, 35, 40, 0.45);
+}
+
+dialog.modal-dialog > form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 50px);
+  margin: 0;
+}
+
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--color-border-muted);
+}
+
+.dialog-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-fg-default);
+  line-height: 1.4;
+}
+
+.dialog-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-fg-muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dialog-close:hover {
+  background: var(--color-canvas-inset);
+  color: var(--color-fg-default);
+}
+
+.dialog-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  background: var(--color-canvas-subtle);
+  border-top: 1px solid var(--color-border-muted);
+}
+
+.field-full {
+  grid-column: 1 / -1;
+}
+
+/* 表单内分节：告警策略 / 权限树等 */
+.form-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border-muted);
+}
+
+/* 角色多选列表（M5 分配角色区） */
+.role-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.role-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--color-border-muted);
+  cursor: pointer;
+}
+
+.role-option:last-child {
+  border-bottom: 0;
+}
+
+.role-option:hover {
+  background: var(--color-row-hover);
+}
+
+.role-option-code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-fg-default);
+}
+
+.role-option-name {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--color-fg-muted);
+}
+
+/* 权限树复选列表（M6 配置权限） */
+.perm-tree {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.perm-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--color-border-muted);
+  cursor: pointer;
+}
+
+.perm-tree-item:last-child {
+  border-bottom: 0;
+}
+
+.perm-tree-item:hover {
+  background: var(--color-row-hover);
+}
+
+.perm-tree-name {
+  font-size: 13px;
+  color: var(--color-fg-default);
+}
+
+.perm-tree-code {
+  margin-left: auto;
+}
+
+/* 告警触发事件列表 */
+.card-header-switch {
+  padding-right: 16px;
+}
+
+.card-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.event-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.event-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--color-border-muted);
+  cursor: pointer;
+}
+
+.event-row:last-child {
+  border-bottom: 0;
+}
+
+.event-row:hover {
+  background: var(--color-row-hover);
+}
+
+.event-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-fg-default);
+}
+
+.event-desc {
+  font-size: 12px;
+  color: var(--color-fg-muted);
+  text-align: right;
+}
+
+/* ---------- 菜单权限树形表格（Tree Table，对齐 08 · 菜单权限） ---------- */
+.tree-table tbody tr.is-hidden {
+  display: none;
+}
+
+.tree-table tbody tr.tree-branch {
+  background: var(--color-canvas-subtle);
+}
+
+.tree-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.tree-cell.tree-depth-1 { padding-left: 18px; }
+.tree-cell.tree-depth-2 { padding-left: 36px; }
+.tree-cell.tree-depth-3 { padding-left: 54px; }
+.tree-cell.tree-depth-4 { padding-left: 72px; }
+.tree-cell.tree-depth-5 { padding-left: 90px; }
+.tree-cell.tree-depth-6 { padding-left: 108px; }
+
+/* 树形连接引导线 */
+.tree-guide {
+  position: relative;
+  display: inline-block;
+  width: 12px;
+  height: 18px;
+  flex-shrink: 0;
+  margin-left: -14px;
+}
+
+.tree-guide::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: -10px;
+  bottom: 9px;
+  width: 1px;
+  background: var(--color-border-default);
+}
+
+.tree-guide::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  width: 8px;
+  height: 1px;
+  background: var(--color-border-default);
+}
+
+.tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.tree-toggle:hover {
+  background: var(--color-canvas-inset);
+  color: var(--color-fg-default);
+}
+
+.tree-toggle svg {
+  transition: transform 0.12s ease;
+}
+
+.tree-toggle.is-collapsed svg {
+  transform: rotate(-90deg);
+}
+
+.tree-leaf {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.tree-name {
+  font-size: 13px;
+  color: var(--color-fg-default);
+}
+
+.tree-name.is-menu {
+  font-weight: 500;
+}
+
+/* 响应式：弹窗与表格窄屏适配 */
+@media (max-width: 860px) {
+  .dialog-footer {
+    flex-wrap: wrap;
+  }
+
+  .search-input {
+    width: 100%;
+  }
+
+  .filter-select {
+    flex: 1;
   }
 }
