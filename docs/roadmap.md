@@ -69,19 +69,20 @@
 
 ### 里程碑与任务清单
 1. **异步受理（`202`）与安全回调**
-   - [ ] 实现回调入口 `POST /api/v1/callbacks/runs/{run_id}`。
-   - [ ] 实现回调归属与防乱序校验：`project_id` + `run_id` + `attempt` + 当前状态（`ACCEPTED`），重复回调幂等返回 `200`，过期 `attempt` 回调安全丢弃并记录日志。
-   - [ ] 校验独立 Callback Token（或双 Key 签名校验）。
+   - [x] 实现回调入口 `POST /api/v1/callbacks/runs/{run_id}`。
+   - [x] 实现回调归属与防乱序校验：`project_id` + `run_id` + `attempt` + 当前状态（`ACCEPTED`），重复回调幂等返回 `200`，过期 `attempt` 回调安全丢弃并记录日志。
+   - [x] 校验独立 Callback Token（SHA-256 哈希 + 常量时间比对）。
 2. **两阶段租约超时回收与退避策略**
-   - [ ] 区分 `DISPATCHING` 租约（防调度器崩溃）与 `ACCEPTED` 租约（防下游长任务假死）。
-   - [ ] 实现租约回收扫描器：到期后按 `attempt < max_retries` 退回 `PENDING`（带指数退避 + Jitter），超限转入 `DEAD`。
+   - [x] 区分 `DISPATCHING` 租约（防调度器崩溃）与 `ACCEPTED` 租约（防下游长任务假死）。
+   - [x] 实现租约回收扫描器：到期后按 `attempt < max_retries` 退回 `RETRY_WAIT`（带指数退避 + Jitter），超限转入 `DEAD`。
+   - [ ] 异步回调超时与自动重试解耦（`accepted_expire_policy` 默认 `DEAD`，可选 `RETRY`）与异步任务心跳续租（`POST /api/v1/callbacks/runs/{run_id}/heartbeat` + `pkg/jobsdk` `ExtendLease`）。
 3. **River 事务型异步队列（取代自研 Outbox）**
-   - [ ] 集成 `riverqueue/river`（复用 `pgxpool`），在 `job_runs` 进入 `DEAD` 或关键状态变更的**同一 `pgx.Tx` 事务**内调用 `InsertTx` 原子入队（无需手写 Outbox 表和轮询 Relay）。
-   - [ ] 实现 `internal/domain/queue` 与 `cmd/worker`：消费 River 异步任务，完成告警通知/死信补偿事件投递，支持 River 内置重试、唯一键防重与优雅停机。
+   - [x] 集成 `riverqueue/river`（复用 `pgxpool`），在 `job_runs` 进入 `DEAD` 或关键状态变更的**同一 `pgx.Tx` 事务**内调用 `InsertTx` 原子入队（无需手写 Outbox 表和轮询 Relay）。
+   - [x] 实现 `internal/domain/queue` 与 `RUN_MODE=worker`：消费 River 异步任务，完成告警通知/死信补偿事件投递，支持 River 内置重试、唯一键防重与优雅停机。
 4. **双 Key 轮换、htmx 死信重放与审计**
-   - [ ] 支持 `project_endpoints` 双 Key（`active_key` + `secondary_key`）平滑轮换校验。
-   - [ ] 实现死信筛选、预览、单条/批量重放接口及 htmx 交互界面：新建 `job_runs`（关联 `parent_run_id`，携带 `X-Replay: true` 与原业务幂等键）并走同一幂等与限流保护。
-   - [ ] 实现 `internal/domain/audit`：对接入点密钥变更、任务启停、死信重放等高危操作落库审计日志。
+   - [x] 支持 `project_endpoints` 双 Key（`active_key` + `secondary_key`）平滑轮换校验与备 Key 清理。
+   - [x] 实现死信筛选、预览、单条/批量重放接口及 htmx 交互界面：新建 `job_runs`（关联 `parent_run_id`，携带 `X-Replay: true` 与原业务幂等键）并走同一幂等与限流保护。
+   - [x] 实现 `internal/domain/audit`：对接入点密钥变更、任务启停、死信重放等高危操作落库审计日志。
 
 ### 验收标准（DoD）
 - 模拟调度器强杀（`kill -9`）后，滞留的 `DISPATCHING` 任务在租约到期后被另一实例自动回收并重试。
