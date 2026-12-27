@@ -21,7 +21,13 @@ type fakeRunnerStore struct {
 	claimLimit   int
 	claimLease   time.Duration
 	claimBatches [][]ClaimedRun
+	claimLimits  []int
 	claimErr     error
+
+	reclaimCalls int
+	reclaimLimit int
+	reclaimCount int
+	reclaimErr   error
 }
 
 func (f *fakeRunnerStore) PlanDueJobs(_ context.Context, now time.Time, limit int) (int, error) {
@@ -41,6 +47,7 @@ func (f *fakeRunnerStore) ClaimDueRuns(_ context.Context, limit int, defaultDisp
 	defer f.mu.Unlock()
 	f.claimCalls++
 	f.claimLimit = limit
+	f.claimLimits = append(f.claimLimits, limit)
 	f.claimLease = defaultDispatchLease
 	if f.claimErr != nil {
 		return nil, f.claimErr
@@ -49,8 +56,24 @@ func (f *fakeRunnerStore) ClaimDueRuns(_ context.Context, limit int, defaultDisp
 		return nil, nil
 	}
 	batch := f.claimBatches[0]
+	if limit > 0 && len(batch) > limit {
+		taken := append([]ClaimedRun(nil), batch[:limit]...)
+		f.claimBatches[0] = append([]ClaimedRun(nil), batch[limit:]...)
+		return taken, nil
+	}
 	f.claimBatches = f.claimBatches[1:]
 	return append([]ClaimedRun(nil), batch...), nil
+}
+
+func (f *fakeRunnerStore) ReclaimExpiredLeases(_ context.Context, limit int) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reclaimCalls++
+	f.reclaimLimit = limit
+	if f.reclaimErr != nil {
+		return 0, f.reclaimErr
+	}
+	return f.reclaimCount, nil
 }
 
 func (f *fakeRunnerStore) planSnapshot() (calls, limit int, now time.Time) {
@@ -59,10 +82,22 @@ func (f *fakeRunnerStore) planSnapshot() (calls, limit int, now time.Time) {
 	return f.planCalls, f.planLimit, f.planNow
 }
 
-func (f *fakeRunnerStore) claimSnapshot() (calls, limit int, lease time.Duration) {
+func (f *fakeRunnerStore) claimSnapshot() (calls int, lease time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.claimCalls, f.claimLimit, f.claimLease
+	return f.claimCalls, f.claimLease
+}
+
+func (f *fakeRunnerStore) claimLimitsSnapshot() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]int(nil), f.claimLimits...)
+}
+
+func (f *fakeRunnerStore) reclaimSnapshot() (calls, limit int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reclaimCalls, f.reclaimLimit
 }
 
 type fakeRunnerDispatcher struct {
@@ -231,9 +266,14 @@ func TestRunnerPlansAndDispatchesWithBoundedConcurrency(t *testing.T) {
 	if planCalls < 2 || planLimit != 7 || planNow.IsZero() || planNow.Location() != time.UTC {
 		t.Fatalf("规划参数异常: calls=%d limit=%d now=%v", planCalls, planLimit, planNow)
 	}
-	claimCalls, claimLimit, claimLease := store.claimSnapshot()
-	if claimCalls < 1 || claimLimit != 3 || claimLease != 4*time.Second {
-		t.Fatalf("抢占参数异常: calls=%d limit=%d lease=%v", claimCalls, claimLimit, claimLease)
+	claimCalls, claimLease := store.claimSnapshot()
+	if claimCalls < 1 || claimLease != 4*time.Second {
+		t.Fatalf("抢占参数异常: calls=%d lease=%v", claimCalls, claimLease)
+	}
+	for _, limit := range store.claimLimitsSnapshot() {
+		if limit < 1 || limit > 2 {
+			t.Fatalf("空闲槽位优化后单次抢占上限应在 1..2 之间，实际 %d", limit)
+		}
 	}
 	active, maxActive, dispatched := dispatcher.snapshot()
 	if active != 0 || maxActive != 2 {
@@ -283,7 +323,7 @@ func TestRunnerGracefulShutdownWaitsForInFlightDispatch(t *testing.T) {
 		t.Fatalf("在途任务未完成时 Runner 不应退出: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
-	claimCalls, _, _ := store.claimSnapshot()
+	claimCalls, _ := store.claimSnapshot()
 	if claimCalls != 1 {
 		t.Fatalf("context 取消后不应继续抢占，claimCalls=%d", claimCalls)
 	}
@@ -300,5 +340,93 @@ func TestRunnerGracefulShutdownWaitsForInFlightDispatch(t *testing.T) {
 	active, _, dispatched := dispatcher.snapshot()
 	if active != 0 || len(dispatched) != 1 || dispatched[0].RunID != "run-graceful" {
 		t.Fatalf("优雅停机结果异常: active=%d dispatched=%+v", active, dispatched)
+	}
+}
+
+func TestRunnerLeaseReclaimerLoopUsesConfiguredBatch(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeRunnerStore{reclaimCount: 3}
+	runner, err := NewRunner(RunnerConfig{
+		Store:            store,
+		Dispatcher:       &fakeRunnerDispatcher{},
+		PlanInterval:     time.Hour,
+		PollInterval:     time.Hour,
+		ReclaimInterval:  5 * time.Millisecond,
+		ReclaimBatchSize: 7,
+		Logger:           testRunnerLogger(),
+	})
+	if err != nil {
+		t.Fatalf("NewRunner() 返回错误: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- runner.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-runDone:
+		case <-time.After(2 * time.Second):
+			t.Error("测试清理时 Runner 未退出")
+		}
+	})
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		calls, _ := store.reclaimSnapshot()
+		return calls >= 2
+	}, "租约回收循环未按 ReclaimInterval 重复执行")
+	calls, limit := store.reclaimSnapshot()
+	if calls < 2 || limit != 7 {
+		t.Fatalf("租约回收调用异常: calls=%d limit=%d", calls, limit)
+	}
+}
+
+func TestRunnerClaimAndDispatchRespectsFreeSlots(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeRunnerStore{
+		claimBatches: [][]ClaimedRun{{
+			newFakeClaimedRun("run-free-1"),
+			newFakeClaimedRun("run-free-2"),
+		}},
+	}
+	dispatcher := &fakeRunnerDispatcher{}
+	runner, err := NewRunner(RunnerConfig{
+		Store:          store,
+		Dispatcher:     dispatcher,
+		ClaimBatchSize: 10,
+		Concurrency:    3,
+		Logger:         testRunnerLogger(),
+	})
+	if err != nil {
+		t.Fatalf("NewRunner() 返回错误: %v", err)
+	}
+
+	sem := make(chan struct{}, 3)
+	sem <- struct{}{}
+	sem <- struct{}{}
+	var tasks sync.WaitGroup
+	runner.claimAndDispatch(context.Background(), sem, &tasks)
+	tasks.Wait()
+
+	limits := store.claimLimitsSnapshot()
+	if len(limits) != 1 || limits[0] != 1 {
+		t.Fatalf("空闲槽位为 1 时抢占上限应钳制为 1，实际 %v", limits)
+	}
+	_, _, dispatched := dispatcher.snapshot()
+	if len(dispatched) != 1 {
+		t.Fatalf("抢占返回数量异常: %d", len(dispatched))
+	}
+
+	sem <- struct{}{}
+	claimCallsBefore, _ := store.claimSnapshot()
+	runner.claimAndDispatch(context.Background(), sem, &tasks)
+	tasks.Wait()
+	claimCallsAfter, _ := store.claimSnapshot()
+	if claimCallsAfter != claimCallsBefore {
+		t.Fatalf("无空闲槽位时不应继续抢占: before=%d after=%d", claimCallsBefore, claimCallsAfter)
 	}
 }

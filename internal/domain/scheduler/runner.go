@@ -10,10 +10,11 @@ import (
 	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
-// RunnerStore 为后台 Runner 依赖的定时规划与任务抢占存储接口。
+// RunnerStore 为后台 Runner 依赖的定时规划、任务抢占与租约回收存储接口。
 type RunnerStore interface {
 	PlanDueJobs(ctx context.Context, now time.Time, limit int) (int, error)
 	ClaimDueRuns(ctx context.Context, limit int, defaultDispatchLease time.Duration) ([]ClaimedRun, error)
+	ReclaimExpiredLeases(ctx context.Context, limit int) (int, error)
 }
 
 // RunnerDispatcher 为后台 Runner 依赖的单条任务下发接口。
@@ -37,6 +38,10 @@ type RunnerConfig struct {
 	ClaimBatchSize int
 	// Concurrency 为并发下发池上限，默认 8。
 	Concurrency int
+	// ReclaimInterval 为租约过期回收循环间隔，默认 5 秒。
+	ReclaimInterval time.Duration
+	// ReclaimBatchSize 为单次租约回收上限，默认 20。
+	ReclaimBatchSize int
 	// DispatchLeaseTTL 为抢占任务时使用的默认投递租约时长。
 	DispatchLeaseTTL time.Duration
 	// Logger 为结构化日志器，为 nil 时使用 slog.Default()。
@@ -45,14 +50,16 @@ type RunnerConfig struct {
 	Now func() time.Time
 }
 
-// Runner 管理规划与抢占下发两个受 context 控制的后台循环，并保证优雅停机。
+// Runner 管理规划、抢占下发与租约回收三个受 context 控制的后台循环，并保证优雅停机。
 type Runner struct {
 	store            RunnerStore
 	dispatcher       RunnerDispatcher
 	planInterval     time.Duration
 	pollInterval     time.Duration
+	reclaimInterval  time.Duration
 	planBatchSize    int
 	claimBatchSize   int
+	reclaimBatchSize int
 	concurrency      int
 	dispatchLeaseTTL time.Duration
 	logger           *slog.Logger
@@ -87,6 +94,14 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	if concurrency <= 0 {
 		concurrency = 8
 	}
+	reclaimInterval := cfg.ReclaimInterval
+	if reclaimInterval <= 0 {
+		reclaimInterval = 5 * time.Second
+	}
+	reclaimBatchSize := cfg.ReclaimBatchSize
+	if reclaimBatchSize <= 0 {
+		reclaimBatchSize = 20
+	}
 	dispatchLeaseTTL := cfg.DispatchLeaseTTL
 	if dispatchLeaseTTL <= 0 {
 		dispatchLeaseTTL = DefaultDispatchLeaseTTL
@@ -104,8 +119,10 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		dispatcher:       cfg.Dispatcher,
 		planInterval:     planInterval,
 		pollInterval:     pollInterval,
+		reclaimInterval:  reclaimInterval,
 		planBatchSize:    planBatchSize,
 		claimBatchSize:   claimBatchSize,
+		reclaimBatchSize: reclaimBatchSize,
 		concurrency:      concurrency,
 		dispatchLeaseTTL: dispatchLeaseTTL,
 		logger:           logger,
@@ -113,7 +130,7 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	}, nil
 }
 
-// Run 同时启动规划循环与抢占下发循环，收到 ctx 取消后停止抢占并等待在途任务退出。
+// Run 同时启动规划、抢占下发与租约回收循环，收到 ctx 取消后停止抢占并等待在途任务退出。
 func (r *Runner) Run(ctx context.Context) error {
 	if r == nil {
 		return errors.New("scheduler: Runner 未初始化")
@@ -123,7 +140,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 
 	var loops sync.WaitGroup
-	loops.Add(2)
+	loops.Add(3)
 	go func() {
 		defer loops.Done()
 		r.runPlanner(ctx)
@@ -131,6 +148,10 @@ func (r *Runner) Run(ctx context.Context) error {
 	go func() {
 		defer loops.Done()
 		r.runDispatcher(ctx)
+	}()
+	go func() {
+		defer loops.Done()
+		r.runLeaseReclaimer(ctx)
 	}()
 	loops.Wait()
 	return nil
@@ -170,6 +191,40 @@ func (r *Runner) planOnce(ctx context.Context) {
 	}
 }
 
+func (r *Runner) runLeaseReclaimer(ctx context.Context) {
+	ticker := time.NewTicker(r.reclaimInterval)
+	defer ticker.Stop()
+
+	for {
+		r.reclaimOnce(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (r *Runner) reclaimOnce(ctx context.Context) {
+	reclaimed, err := r.store.ReclaimExpiredLeases(ctx, r.reclaimBatchSize)
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			return
+		}
+		r.logger.WarnContext(ctx, "调度器回收过期租约失败",
+			slog.String("trace_id", observability.TraceIDFromContext(ctx)),
+			slog.String("error", err.Error()),
+		)
+		return
+	}
+	if reclaimed > 0 {
+		r.logger.InfoContext(ctx, "调度器回收过期租约",
+			slog.String("trace_id", observability.TraceIDFromContext(ctx)),
+			slog.Int("reclaimed", reclaimed),
+		)
+	}
+}
+
 func (r *Runner) runDispatcher(ctx context.Context) {
 	ticker := time.NewTicker(r.pollInterval)
 	defer ticker.Stop()
@@ -193,7 +248,16 @@ func (r *Runner) runDispatcher(ctx context.Context) {
 }
 
 func (r *Runner) claimAndDispatch(ctx context.Context, sem chan struct{}, tasks *sync.WaitGroup) {
-	runs, err := r.store.ClaimDueRuns(ctx, r.claimBatchSize, r.dispatchLeaseTTL)
+	// 按可用并发槽位限量抢占，避免一次性把过多任务推进到 DISPATCHING 后囤积在内存中等待租约超时。
+	free := cap(sem) - len(sem)
+	if free <= 0 {
+		return
+	}
+	claimLimit := r.claimBatchSize
+	if free < claimLimit {
+		claimLimit = free
+	}
+	runs, err := r.store.ClaimDueRuns(ctx, claimLimit, r.dispatchLeaseTTL)
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 			return

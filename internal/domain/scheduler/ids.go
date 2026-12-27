@@ -3,6 +3,7 @@ package scheduler
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -35,6 +36,15 @@ func NewRandomToken(byteLen int) (string, error) {
 func HashCallbackToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+// VerifyCallbackToken 使用 SHA-256 与常量时间比较校验回调令牌是否与落库哈希匹配。
+func VerifyCallbackToken(token, storedHash string) bool {
+	if token == "" || storedHash == "" {
+		return false
+	}
+	computed := HashCallbackToken(token)
+	return subtle.ConstantTimeCompare([]byte(computed), []byte(storedHash)) == 1
 }
 
 // sanitizeText 清理 NUL 字符并保证结果为合法 UTF-8，避免 PostgreSQL text 拒绝非法字节。

@@ -64,6 +64,7 @@ type SchedulerAPI interface {
 	ListJobRuns(ctx context.Context, filter scheduler.JobRunFilter) ([]scheduler.JobRun, error)
 	GetJobRunByRunID(ctx context.Context, runID string) (scheduler.JobRun, error)
 	ListAttemptsByRunID(ctx context.Context, runID string) ([]scheduler.AttemptRecord, error)
+	ApplyCallback(ctx context.Context, p scheduler.CallbackParams) (scheduler.CallbackResult, error)
 }
 
 // AuditAPI 为管理台处理器依赖的最小审计记录接口。
@@ -207,6 +208,9 @@ func (h *Handler) Routes() http.Handler {
 	mux.Handle("GET /runs/{run_id}", readGuard(perm.RunRead, h.handleRunDetail))
 	mux.Handle("GET /api/v1/runs", readGuard(perm.RunRead, h.handleListRuns))
 	mux.Handle("GET /api/v1/runs/{run_id}", readGuard(perm.RunRead, h.handleRunDetail))
+
+	// 异步回调入口面向下游业务网关，独立通过 Callback Token 鉴权，不经过管理台 Session 与 CSRF 中间件。
+	mux.HandleFunc("POST /api/v1/callbacks/runs/{run_id}", h.handleRunCallback)
 
 	return i18n.Middleware(mux)
 }
