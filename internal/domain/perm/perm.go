@@ -1,6 +1,5 @@
 // Package perm 统一定义管理台 RBAC 菜单与按钮权限码常量。
-// 这里的取值必须与 migrations/00001_init_rbac.sql 和 00002_init_scheduler_tables.sql
-// 中预置的 menus.perm_code 完全一致，禁止在业务代码中硬编码权限码字符串。
+// 这里的取值必须与 migrations/ 下预置的 menus.perm_code 完全一致，禁止在业务代码中硬编码权限码字符串。
 package perm
 
 // 系统管理与审计相关权限码。
@@ -61,4 +60,12 @@ const (
 	RunRead = "run:read"
 	// RunReplay 死信重放权限码。
 	RunReplay = "run:replay"
+)
+
+// 告警配置相关权限码。
+const (
+	// AlertRead 全局告警配置查看权限码。
+	AlertRead = "alert:read"
+	// AlertWrite 全局告警配置编辑与测试发送权限码。
+	AlertWrite = "alert:write"
 )

@@ -152,7 +152,7 @@ func TestFromEnvErrors(t *testing.T) {
 		{name: "COOKIE_SECURE 非法", key: "COOKIE_SECURE", value: "maybe", setDB: true},
 		{name: "AUTO_MIGRATE 非法", key: "AUTO_MIGRATE", value: "yes-please", setDB: true},
 		{name: "LOG_LEVEL 非法", key: "LOG_LEVEL", value: "verbose", setDB: true},
-		{name: "RUN_MODE 非法", key: "RUN_MODE", value: "worker", setDB: true},
+		{name: "RUN_MODE 非法", key: "RUN_MODE", value: "consumer", setDB: true},
 		{name: "SCHEDULER_PLAN_INTERVAL 非法", key: "SCHEDULER_PLAN_INTERVAL", value: "abc", setDB: true},
 		{name: "SCHEDULER_PLAN_INTERVAL 非正数", key: "SCHEDULER_PLAN_INTERVAL", value: "0s", setDB: true},
 		{name: "SCHEDULER_POLL_INTERVAL 非正数", key: "SCHEDULER_POLL_INTERVAL", value: "-500ms", setDB: true},
@@ -181,5 +181,17 @@ func TestFromEnvErrors(t *testing.T) {
 				t.Fatal("期望返回配置解析错误")
 			}
 		})
+	}
+}
+
+func TestFromEnvWorkerRunMode(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/db")
+	t.Setenv("RUN_MODE", "worker")
+	cfg, err := FromEnv()
+	if err != nil {
+		t.Fatalf("FromEnv 返回错误: %v", err)
+	}
+	if cfg.RunMode != RunModeWorker {
+		t.Fatalf("RunMode = %q，期望 %q", cfg.RunMode, RunModeWorker)
 	}
 }

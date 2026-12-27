@@ -23,6 +23,9 @@ type EndpointView struct {
 	SecondarySecretConfigured bool      `json:"secondary_credential_configured"`
 	HTTPTimeoutMS             int       `json:"http_timeout_ms"`
 	Status                    string    `json:"status"`
+	AlertMode                 string    `json:"alert_mode"`
+	AlertWebhookConfigured    bool      `json:"alert_webhook_configured"`
+	AlertSecretConfigured     bool      `json:"alert_secret_configured"`
 	JobCount                  int       `json:"job_count"`
 	CreatedAt                 time.Time `json:"created_at"`
 	UpdatedAt                 time.Time `json:"updated_at"`
@@ -35,6 +38,10 @@ type EndpointsPage struct {
 }
 
 func toEndpointView(ep scheduler.ProjectEndpoint) EndpointView {
+	alertMode := ep.AlertMode
+	if alertMode == "" {
+		alertMode = scheduler.AlertModeGlobal
+	}
 	return EndpointView{
 		ID:                        ep.ID,
 		ProjectID:                 ep.ProjectID,
@@ -46,6 +53,9 @@ func toEndpointView(ep scheduler.ProjectEndpoint) EndpointView {
 		SecondarySecretConfigured: ep.SecondarySecret != "",
 		HTTPTimeoutMS:             ep.HTTPTimeoutMS,
 		Status:                    ep.Status,
+		AlertMode:                 alertMode,
+		AlertWebhookConfigured:    ep.AlertWebhookURL != "",
+		AlertSecretConfigured:     ep.AlertSecret != "",
 		CreatedAt:                 ep.CreatedAt,
 		UpdatedAt:                 ep.UpdatedAt,
 	}
@@ -97,6 +107,7 @@ func (h *Handler) handleCreateEndpoint(w http.ResponseWriter, r *http.Request) {
 		"secondary_key_id": endpoint.SecondaryKeyID,
 		"http_timeout_ms":  endpoint.HTTPTimeoutMS,
 		"status":           endpoint.Status,
+		"alert_mode":       toEndpointView(endpoint).AlertMode,
 	}); auditErr != nil {
 		h.logError(r.Context(), "记录接入点创建审计日志失败", auditErr)
 		h.respondEndpointsError(w, r, http.StatusInternalServerError, "操作已完成但审计记录失败，请稍后重试")
@@ -236,6 +247,9 @@ func decodeEndpointInput(r *http.Request) (scheduler.CreateEndpointParams, error
 			SecondarySecret string `json:"secondary_secret"`
 			HTTPTimeoutMS   int    `json:"http_timeout_ms"`
 			Status          string `json:"status"`
+			AlertMode       string `json:"alert_mode"`
+			AlertWebhookURL string `json:"alert_webhook_url"`
+			AlertSecret     string `json:"alert_secret"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			return scheduler.CreateEndpointParams{}, err
@@ -250,6 +264,9 @@ func decodeEndpointInput(r *http.Request) (scheduler.CreateEndpointParams, error
 			SecondarySecret: payload.SecondarySecret,
 			HTTPTimeoutMS:   payload.HTTPTimeoutMS,
 			Status:          payload.Status,
+			AlertMode:       payload.AlertMode,
+			AlertWebhookURL: payload.AlertWebhookURL,
+			AlertSecret:     payload.AlertSecret,
 		}, nil
 	}
 
@@ -274,5 +291,8 @@ func decodeEndpointInput(r *http.Request) (scheduler.CreateEndpointParams, error
 		SecondarySecret: r.PostFormValue("secondary_secret"),
 		HTTPTimeoutMS:   timeoutMS,
 		Status:          strings.TrimSpace(r.PostFormValue("status")),
+		AlertMode:       strings.TrimSpace(r.PostFormValue("alert_mode")),
+		AlertWebhookURL: strings.TrimSpace(r.PostFormValue("alert_webhook_url")),
+		AlertSecret:     r.PostFormValue("alert_secret"),
 	}, nil
 }

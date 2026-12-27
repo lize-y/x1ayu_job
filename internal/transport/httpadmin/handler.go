@@ -133,6 +133,7 @@ type Handler struct {
 	roles     RoleAPI
 	menus     MenuAPI
 	scheduler SchedulerAPI
+	alerts    AlertAPI
 	audit     AuditAPI
 	renderer  *Renderer
 }
@@ -208,6 +209,10 @@ func (h *Handler) Routes() http.Handler {
 	mux.Handle("GET /runs/{run_id}", readGuard(perm.RunRead, h.handleRunDetail))
 	mux.Handle("GET /api/v1/runs", readGuard(perm.RunRead, h.handleListRuns))
 	mux.Handle("GET /api/v1/runs/{run_id}", readGuard(perm.RunRead, h.handleRunDetail))
+
+	mux.Handle("GET /api/v1/alerts", readGuard(perm.AlertRead, h.handleGetAlerts))
+	mux.Handle("POST /api/v1/alerts", writeGuard(perm.AlertWrite, h.handleUpdateAlerts))
+	mux.Handle("POST /api/v1/alerts/test", writeGuard(perm.AlertWrite, h.handleTestAlert))
 
 	// 异步回调入口面向下游业务网关，独立通过 Callback Token 鉴权，不经过管理台 Session 与 CSRF 中间件。
 	mux.HandleFunc("POST /api/v1/callbacks/runs/{run_id}", h.handleRunCallback)
@@ -440,6 +445,10 @@ func pageNavMeta(path string) (section, activeNav string) {
 		return "调度中心", "jobs"
 	case strings.HasPrefix(path, "/runs"):
 		return "调度中心", "runs"
+	case strings.HasPrefix(path, "/alerts"):
+		return "调度中心", "alerts"
+	case strings.HasPrefix(path, "/audit"):
+		return "系统管理", "audit"
 	case strings.HasPrefix(path, "/users"):
 		return "系统管理", "users"
 	case strings.HasPrefix(path, "/roles"):

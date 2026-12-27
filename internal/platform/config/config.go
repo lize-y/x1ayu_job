@@ -19,11 +19,13 @@ const (
 	RunModeAdmin = "admin"
 	// RunModeScheduler 仅启动调度器后台循环。
 	RunModeScheduler = "scheduler"
+	// RunModeWorker 仅启动 River 异步队列 Worker。
+	RunModeWorker = "worker"
 )
 
 // Config 表示 admin-api 进程运行所需的全部配置。
 type Config struct {
-	// RunMode 为进程运行模式，支持 all、admin、scheduler。
+	// RunMode 为进程运行模式，支持 all、admin、scheduler、worker。
 	RunMode string
 	// HTTPAddr 为 HTTP 服务监听地址，例如 ":8080"。
 	HTTPAddr string
@@ -97,7 +99,7 @@ func FromEnv() (Config, error) {
 
 	cfg.RunMode = strings.ToLower(strings.TrimSpace(cfg.RunMode))
 	switch cfg.RunMode {
-	case RunModeAll, RunModeAdmin, RunModeScheduler:
+	case RunModeAll, RunModeAdmin, RunModeScheduler, RunModeWorker:
 	default:
 		return Config{}, fmt.Errorf("config: 不支持的 RUN_MODE %q", cfg.RunMode)
 	}
