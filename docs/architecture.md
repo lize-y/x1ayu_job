@@ -56,7 +56,7 @@ flowchart TB
     Notify["notify\n钉钉发送器 / 公共告警事件 DTO"]
     I18n["i18n\n中英文文案字典"]
     Obs["observability\nslog JSON 日志与 TraceID"]
-    Metrics["metrics（Phase 3）\nPrometheus 指标隔离包"]
+    Metrics["metrics\nPrometheus 隔离包（独立 Registry + /metrics）"]
   end
 
   Cmd --> Transport
@@ -152,3 +152,41 @@ stateDiagram-v2
 | **密钥轮换停机窗口** | 直接替换 Secret 会导致在途请求全部验签失败 | 支持双 Key（`active_key` + `secondary_key`）平滑轮换：单条原子 `UPDATE` 将旧主 Key 降级为备 Key，过渡期新旧双 Key 同时验签通过；下游切换后一键清理备 Key。 |
 | **死信重放污染排障现场** | 直接改原 `DEAD` 记录会抹掉原始失败原因与历史 attempts | 单条/批量（上限 50 条）死信重放只允许 `status = 'DEAD'`，**新建一条 `PENDING` 的 `job_runs`**（`parent_run_id` 关联原记录，`is_replay = true`，下发透传 `X-Replay: true`），原 `DEAD` 记录完全不可变。 |
 | **敏感信息泄露** | 日志、错误响应或审计记录打印 Secret/Token/Webhook | 所有密钥、Callback Token、Webhook URL 在日志、错误文本、前端视图和 `audit_logs` 中强制脱敏或仅记录 Key ID，严禁落盘明文。 |
+
+---
+
+## 六、可观测性：TraceID 全链路与 Prometheus 指标
+
+### 1. `X-Trace-ID` 全链路透传
+
+`X-Trace-ID` 从入站请求开始一路透传至异步告警 Worker，任一跳丢失都会导致排障断链，因此每个环节都遵循“**读取已有 TraceID，缺失则生成，写入 context 并向下游透传**”的统一规则：
+
+| 链路环节 | 位置 | 行为 |
+| :--- | :--- | :--- |
+| HTTP 入口中间件 | `internal/platform/observability` | `TraceWithLogger` / `RequestLogger` 读取请求头 `X-Trace-ID`（非法则生成 32 位十六进制），写入 `context` 并回写响应头。 |
+| htmx/HTTP 管理台 | `internal/transport/httpadmin` | 手动触发时将 `context` 中 TraceID 写入 `CreateManualRunParams.TraceID`；高危操作审计 `audit_logs.trace_id` 同步落库。 |
+| 定时规划 / 重放 | `internal/domain/scheduler/store_job.go`、`store_run.go` | 规划与死信重放分别生成新的 `trace_id` 落库 `job_runs.trace_id`。 |
+| 调度下发 | `internal/domain/scheduler/dispatcher.go` | 读取 `job_runs.trace_id`（缺失时回退 context / 新生成），写入出站请求头 `X-Trace-ID`。 |
+| 下游网关 | `pkg/jobsdk/middleware.go` | 验签中间件读取 `X-Trace-ID` 写入 `TriggerContext.TraceID`，供业务处理器使用。 |
+| 异步回调 / 心跳 | `pkg/jobsdk/callback.go` | `Report` 与 `ExtendLease` 透传 `X-Trace-ID`：显式参数优先，留空时回退读取 `ctx` 中 `TriggerContext.TraceID`。 |
+| 回调 / 心跳入口 | `internal/transport/httpcallback/handler.go` | 读取 `X-Trace-ID` 写入 context 并回写响应头，日志与领域层均携带 `trace_id`。 |
+| River 告警 | `internal/domain/scheduler/store*.go`、`internal/domain/alert/args.go`、`worker.go` | 状态流转事务内入队的 `AlertEvent.TraceID` 透传至 `alert.JobArgs.TraceID`，Worker 日志与钉钉告警文案均输出 `Trace ID`。 |
+
+要点：`pkg/jobsdk` 与 `pkg/contract` 保持仅依赖 Go 标准库或 `pkg/contract`，不引入任何 `internal/*` 包。
+
+### 2. Prometheus `/metrics` 指标体系
+
+`internal/platform/metrics` 是独占 `github.com/prometheus/client_golang` 依赖的隔离包（`depguard` 遵守 `internal/platform` 单向边界），每次构造都创建独立的 `*prometheus.Registry`，不污染全局 `DefaultRegisterer`，避免测试冲突：
+
+| 指标 | 类型 | 标签 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `x1ayu_job_runs_backlog` | Gauge | `status`（`PENDING` / `RETRY_WAIT`） | 待调度积压数，抓取时由 `Store.CountBacklog` 单条 SQL 实时查询。 |
+| `x1ayu_job_dispatch_duration_seconds` | Histogram | `status`、`http_code` | 单次 HTTP 投递耗时分布，用于计算 P50/P95/P99。 |
+| `x1ayu_job_dispatch_total` | Counter | `status`、`http_code` | HTTP 投递总数，区分最终状态（`SUCCEEDED` / `ACCEPTED` / `RETRY_WAIT` / `DEAD`）与 HTTP 状态码。 |
+| `x1ayu_job_lease_reclaimed_total` | Counter | `stage`、`action` | 两阶段租约回收计数（stage: `DISPATCHING`/`ACCEPTED`；action: `RETRY_WAIT`/`DEAD`）。 |
+| `x1ayu_job_river_jobs_pending` | Gauge | 无 | River 异步队列待处理任务积压数（`available`/`retryable`/`scheduled`）。 |
+
+设计要点：
+- **抓取时实时采集**：积压指标通过轻量 `Collector`（注入 `BacklogSnapshotProvider`）在 `/metrics` 被抓取时实时查询，内置 2 秒查询超时，查询失败或超时会记录降级日志并保留上一次成功的 Gauge 值，无需额外后台轮询循环。
+- **消费端最小接口**：`internal/domain/scheduler` 按 Google Go 风格在消费端定义最小 `MetricsRecorder` 接口（`ObserveDispatch` / `IncLeaseReclaimed`），生产环境由 `metrics.Recorder` 实现；`Dispatcher` 仅在状态终态落定后记录投递指标，`Store.ReclaimExpiredLeasesWithPolicy` 仅在事务提交成功后按原始 stage 与目标 action 递增回收计数，避免事务回滚导致指标虚增。
+- **路由与开关**：`/metrics` 直接挂在根 `ServeMux`，不经过管理台 Session/CSRF 中间件；由环境变量 `METRICS_ENABLED` 控制（默认 `true`）。

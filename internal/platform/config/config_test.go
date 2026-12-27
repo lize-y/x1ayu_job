@@ -27,6 +27,7 @@ func TestFromEnv(t *testing.T) {
 	t.Setenv("SCHEDULER_CALLBACK_BASE_URL", "")
 	t.Setenv("APP_ENV", "")
 	t.Setenv("DEFAULT_LANG", "")
+	t.Setenv("METRICS_ENABLED", "")
 	t.Setenv("DINGTALK_WEBHOOK_URL", "")
 	t.Setenv("DINGTALK_SECRET", "")
 	t.Setenv("DINGTALK_TIMEOUT", "")
@@ -69,6 +70,9 @@ func TestFromEnv(t *testing.T) {
 	}
 	if cfg.AppEnv != "dev" || cfg.DefaultLang != "zh-CN" {
 		t.Fatalf("默认运行环境或语言异常: env=%q lang=%q", cfg.AppEnv, cfg.DefaultLang)
+	}
+	if !cfg.MetricsEnabled {
+		t.Fatal("默认 MetricsEnabled 应为 true")
 	}
 	if cfg.DingTalkWebhookURL != "" || cfg.DingTalkSecret != "" || cfg.DingTalkTimeout != 5*time.Second {
 		t.Fatalf("默认钉钉告警配置异常: url=%q secret=%q timeout=%v",
@@ -203,5 +207,39 @@ func TestFromEnvWorkerRunMode(t *testing.T) {
 	}
 	if cfg.RunMode != RunModeWorker {
 		t.Fatalf("RunMode = %q，期望 %q", cfg.RunMode, RunModeWorker)
+	}
+}
+
+func TestFromEnvMetricsEnabled(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		want    bool
+		wantErr bool
+	}{
+		{name: "默认开启", value: "", want: true},
+		{name: "显式 false 关闭", value: "false", want: false},
+		{name: "显式 0 关闭", value: "0", want: false},
+		{name: "显式 true 开启", value: "true", want: true},
+		{name: "非法取值报错", value: "metrics-please", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DATABASE_URL", "postgres://localhost/db")
+			t.Setenv("METRICS_ENABLED", tt.value)
+			cfg, err := FromEnv()
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("非法 METRICS_ENABLED 应返回错误")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("FromEnv 返回错误: %v", err)
+			}
+			if cfg.MetricsEnabled != tt.want {
+				t.Fatalf("MetricsEnabled = %v，期望 %v", cfg.MetricsEnabled, tt.want)
+			}
+		})
 	}
 }

@@ -778,3 +778,65 @@ func TestCallbackClientExtendLeaseValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestWithTriggerContextPropagatesTraceIDToCallbackAndHeartbeat(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu       sync.Mutex
+		gotTrace []string
+		gotPaths []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotTrace = append(gotTrace, r.Header.Get(contract.HeaderTraceID))
+		gotPaths = append(gotPaths, r.URL.Path)
+		mu.Unlock()
+		w.Header().Set(contract.HeaderContentType, contract.ContentTypeJSON)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":"OK","message":"heartbeat processed","lease_until":"2026-12-27T07:00:00Z","result":"extended"}`))
+	}))
+	defer server.Close()
+
+	// 模拟触发请求验签后注入的 TriggerContext，并在主请求结束后由后台协程继续持有。
+	triggerCtx := WithTriggerContext(context.Background(), TriggerContext{
+		Request:       contract.TriggerRequest{RunID: testRunID, ProjectID: testProjectID, Attempt: 1},
+		CallbackURL:   server.URL + "/api/v1/callbacks/runs/" + testRunID,
+		CallbackToken: testCallbackToken,
+		TraceID:       testTraceID,
+	})
+
+	client := NewCallbackClient(server.Client())
+
+	// 回调：显式 traceID 留空时应回退读取 ctx 中的 TriggerContext.TraceID。
+	if err := client.Report(triggerCtx, server.URL+"/api/v1/callbacks/runs/"+testRunID,
+		testProjectID, testCallbackToken, "",
+		contract.CallbackRequest{RunID: testRunID, Attempt: 1, Status: contract.CallbackStatusSucceeded}); err != nil {
+		t.Fatalf("Report() 返回错误: %v", err)
+	}
+	// 心跳：未传 req.TraceID 时应回退读取 ctx 中的 TriggerContext.TraceID。
+	if _, err := client.ExtendLease(triggerCtx, server.URL+"/api/v1/callbacks/runs/"+testRunID,
+		testProjectID, testCallbackToken, contract.HeartbeatRequest{Attempt: 1}); err != nil {
+		t.Fatalf("ExtendLease() 返回错误: %v", err)
+	}
+	// 心跳：显式 req.TraceID 优先于 ctx 中的 TraceID。
+	if _, err := client.ExtendLease(context.Background(), server.URL+"/api/v1/callbacks/runs/"+testRunID,
+		testProjectID, testCallbackToken, contract.HeartbeatRequest{Attempt: 1, TraceID: "trace-explicit"}); err != nil {
+		t.Fatalf("ExtendLease() 返回错误: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	wantTraces := []string{testTraceID, testTraceID, "trace-explicit"}
+	if len(gotTrace) != len(wantTraces) {
+		t.Fatalf("回调/心跳请求次数 = %d，期望 %d", len(gotTrace), len(wantTraces))
+	}
+	for i := range wantTraces {
+		if gotTrace[i] != wantTraces[i] {
+			t.Fatalf("第 %d 次请求 X-Trace-ID = %q，期望 %q", i, gotTrace[i], wantTraces[i])
+		}
+	}
+	if len(gotPaths) != 3 || gotPaths[1] != "/api/v1/callbacks/runs/"+testRunID+"/heartbeat" {
+		t.Fatalf("请求路径异常: %v", gotPaths)
+	}
+}

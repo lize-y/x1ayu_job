@@ -76,11 +76,12 @@ type fakeDispatchStore struct {
 	claimLimit  int
 	claimLease  time.Duration
 
-	attempts      []AttemptRecord
-	syncCalls     []syncCall
-	acceptedCalls []acceptedCall
-	retryCalls    []retryCall
-	deadCalls     []deadCall
+	attempts       []AttemptRecord
+	syncCalls      []syncCall
+	syncSuccessErr error
+	acceptedCalls  []acceptedCall
+	retryCalls     []retryCall
+	deadCalls      []deadCall
 }
 
 func (f *fakeDispatchStore) ClaimDueRuns(_ context.Context, limit int, defaultDispatchLease time.Duration) ([]ClaimedRun, error) {
@@ -124,6 +125,9 @@ func (f *fakeDispatchStore) RecordAttempt(_ context.Context, rec AttemptRecord) 
 func (f *fakeDispatchStore) CompleteSyncSuccess(_ context.Context, runID string, attempt, httpStatus int, finishedAt time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.syncSuccessErr != nil {
+		return f.syncSuccessErr
+	}
 	f.syncCalls = append(f.syncCalls, syncCall{RunID: runID, Attempt: attempt, HTTPStatus: httpStatus, FinishedAt: finishedAt})
 	return nil
 }

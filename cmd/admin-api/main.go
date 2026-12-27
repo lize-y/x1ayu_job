@@ -21,6 +21,7 @@ import (
 	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 	"github.com/lize-y/x1ayu_job/internal/platform/config"
 	"github.com/lize-y/x1ayu_job/internal/platform/db"
+	"github.com/lize-y/x1ayu_job/internal/platform/metrics"
 	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 	"github.com/lize-y/x1ayu_job/internal/platform/queue"
 	"github.com/lize-y/x1ayu_job/internal/transport/httpadmin"
@@ -138,6 +139,28 @@ func run() error {
 		return schedulerStoreErr
 	}
 
+	// 指标采集器每次启动使用独立 Registry，不污染全局 DefaultRegisterer；
+	// 积压指标只在抓取 /metrics 时经轻量 Collector 实时查询，无需后台轮询。
+	metricsRecorder := metrics.NewRecorder(metrics.Config{
+		Logger: logger,
+		BacklogProvider: func(queryCtx context.Context) (metrics.BacklogSnapshot, error) {
+			counts, err := schedulerStore.CountBacklog(queryCtx)
+			if err != nil {
+				return metrics.BacklogSnapshot{}, err
+			}
+			riverPending, err := queue.CountPendingJobs(queryCtx, pool)
+			if err != nil {
+				return metrics.BacklogSnapshot{}, err
+			}
+			return metrics.BacklogSnapshot{
+				PendingRuns:      counts.Pending,
+				RetryWaitRuns:    counts.RetryWait,
+				RiverJobsPending: riverPending,
+			}, nil
+		},
+	})
+	schedulerStore.SetMetricsRecorder(metricsRecorder)
+
 	var (
 		httpSrv    *http.Server
 		runnerDone chan struct{}
@@ -165,6 +188,10 @@ func run() error {
 		rootMux := http.NewServeMux()
 		rootMux.Handle("/", handler.Routes())
 		rootMux.Handle("/api/v1/callbacks/runs/", httpcallback.NewHandler(schedulerStore).Routes())
+		// /metrics 由 METRICS_ENABLED 控制，直接挂在根 ServeMux，不经过管理台 Session/CSRF。
+		if cfg.MetricsEnabled {
+			rootMux.Handle("GET /metrics", metricsRecorder.Handler())
+		}
 
 		httpSrv = &http.Server{
 			Addr:              cfg.HTTPAddr,
@@ -182,6 +209,7 @@ func run() error {
 		logger.InfoContext(ctx, "管理台 HTTP 服务启动",
 			slog.String("run_mode", cfg.RunMode),
 			slog.String("http_addr", cfg.HTTPAddr),
+			slog.Bool("metrics_enabled", cfg.MetricsEnabled),
 		)
 	}
 
@@ -190,6 +218,7 @@ func run() error {
 			Store:           schedulerStore,
 			Logger:          logger,
 			CallbackBaseURL: cfg.SchedulerCallbackBaseURL,
+			Metrics:         metricsRecorder,
 		})
 		if dispatchErr != nil {
 			return dispatchErr

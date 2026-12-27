@@ -63,6 +63,8 @@ type Config struct {
 	SchedulerCallbackBaseURL string
 	// AppEnv 为运行环境标识，例如 dev、staging、prod。
 	AppEnv string
+	// MetricsEnabled 控制是否在管理台端口暴露 GET /metrics，默认开启。
+	MetricsEnabled bool
 	// DefaultLang 为管理台默认语言，支持 zh-CN 与 en-US。
 	DefaultLang string
 	// DingTalkWebhookURL 为钉钉告警机器人 Webhook 地址，为空时降级为不发告警。
@@ -92,6 +94,7 @@ func FromEnv() (Config, error) {
 		SchedulerConcurrency:      8,
 		SchedulerDispatchLeaseTTL: 60 * time.Second,
 		AppEnv:                    envOrDefault("APP_ENV", "dev"),
+		MetricsEnabled:            true,
 		DefaultLang:               envOrDefault("DEFAULT_LANG", "zh-CN"),
 		DingTalkTimeout:           5 * time.Second,
 	}
@@ -211,6 +214,14 @@ func FromEnv() (Config, error) {
 	cfg.AppEnv = strings.ToLower(strings.TrimSpace(cfg.AppEnv))
 	if cfg.AppEnv == "" {
 		cfg.AppEnv = "dev"
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("METRICS_ENABLED")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: 解析 METRICS_ENABLED 失败: %w", err)
+		}
+		cfg.MetricsEnabled = v
 	}
 
 	cfg.DefaultLang = strings.TrimSpace(cfg.DefaultLang)

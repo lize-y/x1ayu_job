@@ -565,12 +565,21 @@ func themeFromRequest(r *http.Request) string {
 	return "light"
 }
 
+// requestTraceID 读取请求链路 TraceID：优先使用中间件写入 context 的值，
+// 未经过中间件（如单测直接调用 Routes）时回退读取 X-Trace-ID 请求头，确保手动触发透传不丢失。
+func requestTraceID(r *http.Request) string {
+	if traceID := observability.TraceIDFromContext(r.Context()); traceID != "" {
+		return traceID
+	}
+	return strings.TrimSpace(r.Header.Get(observability.HeaderTraceID))
+}
+
 func (h *Handler) actor(r *http.Request) auth.Actor {
 	session, _ := auth.SessionFromContext(r.Context())
 	return auth.Actor{
 		UserID:   session.User.ID,
 		Username: session.User.Username,
-		TraceID:  observability.TraceIDFromContext(r.Context()),
+		TraceID:  requestTraceID(r),
 	}
 }
 

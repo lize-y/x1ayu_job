@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
+	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 	"github.com/lize-y/x1ayu_job/pkg/contract"
 )
 
@@ -681,3 +682,94 @@ func TestHeartbeatRouteLogsTraceContextWithoutToken(t *testing.T) {
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+func TestCallbackAndHeartbeatPropagateTraceID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		makeRequest func() *http.Request
+		api         *fakeCallbackAPI
+	}{
+		{
+			name: "回调请求头 TraceID 写入响应头并透传给领域层",
+			makeRequest: func() *http.Request {
+				return newCallbackRequest(t, "run-trace-cb", "order-center", "callback-token-secret", contract.CallbackRequest{
+					RunID:   "run-trace-cb",
+					Attempt: 1,
+					Status:  contract.CallbackStatusSucceeded,
+				})
+			},
+			api: &fakeCallbackAPI{applyCallbackRes: scheduler.CallbackResult{
+				Outcome:   scheduler.CallbackResultSucceeded,
+				RunID:     "run-trace-cb",
+				ProjectID: "order-center",
+				JobKey:    "close-order",
+				Attempt:   1,
+				RunStatus: scheduler.RunStatusSucceeded,
+			}},
+		},
+		{
+			name: "心跳请求头 TraceID 写入响应头并透传给领域层",
+			makeRequest: func() *http.Request {
+				return newHeartbeatRequest(t, "run-trace-hb", "order-center", "callback-token-secret", contract.HeartbeatRequest{
+					RunID:   "run-trace-hb",
+					Attempt: 1,
+				})
+			},
+			api: &fakeCallbackAPI{extendLeaseRes: scheduler.ExtendLeaseResult{
+				Outcome:    scheduler.LeaseExtendResultExtended,
+				RunID:      "run-trace-hb",
+				ProjectID:  "order-center",
+				JobKey:     "close-order",
+				Attempt:    1,
+				RunStatus:  scheduler.RunStatusAccepted,
+				LeaseUntil: timePtrForTest(time.Date(2026, 12, 27, 7, 0, 0, 0, time.UTC)),
+			}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var capturedTraceID string
+			api := &capturingTraceCallbackAPI{inner: tt.api, onCall: func(ctx context.Context) {
+				capturedTraceID = observability.TraceIDFromContext(ctx)
+			}}
+			router := newCallbackRouter(api)
+			req := tt.makeRequest()
+			wantTrace := req.Header.Get(contract.HeaderTraceID)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("状态码 = %d，期望 200，响应体=%s", rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get(contract.HeaderTraceID); got != wantTrace {
+				t.Fatalf("响应头 X-Trace-ID = %q，期望 %q", got, wantTrace)
+			}
+			if capturedTraceID != wantTrace {
+				t.Fatalf("领域层 context TraceID = %q，期望 %q", capturedTraceID, wantTrace)
+			}
+		})
+	}
+}
+
+// capturingTraceCallbackAPI 在委托真实替身前后捕获 context 中的 TraceID，用于验证 TraceID 注入。
+type capturingTraceCallbackAPI struct {
+	inner  *fakeCallbackAPI
+	onCall func(ctx context.Context)
+}
+
+func (c *capturingTraceCallbackAPI) ApplyCallback(ctx context.Context, p scheduler.CallbackParams) (scheduler.CallbackResult, error) {
+	c.onCall(ctx)
+	return c.inner.ApplyCallback(ctx, p)
+}
+
+func (c *capturingTraceCallbackAPI) ExtendAcceptedLease(ctx context.Context, p scheduler.ExtendLeaseParams) (scheduler.ExtendLeaseResult, error) {
+	c.onCall(ctx)
+	return c.inner.ExtendAcceptedLease(ctx, p)
+}
+
+func timePtrForTest(t time.Time) *time.Time { return &t }

@@ -98,8 +98,8 @@
 
 ### 里程碑与任务清单
 1. **链路追踪与指标体系**
-   - [ ] 全链路透传 `X-Trace-ID`（htmx 管理台 → PostgreSQL → 调度器 → 下游网关 → 回调 → River Job Args → Worker）。
-   - [ ] 暴露 Prometheus `/metrics` 指标：
+   - [x] 全链路透传 `X-Trace-ID`（htmx 管理台 → PostgreSQL → 调度器 → 下游网关 → 回调 → River Job Args → Worker）。
+   - [x] 暴露 Prometheus `/metrics` 指标：
      - `x1ayu_job_runs_backlog`（待调度积压数）
      - `x1ayu_job_dispatch_duration_seconds`（投递耗时直方图 P50/P95/P99）
      - `x1ayu_job_dispatch_total{status,http_code}`（投递计数与重试率）

@@ -36,7 +36,8 @@ func NewCallbackClient(client *http.Client) *CallbackClient {
 
 // Report 按 docs/contract.md 向调度中心回调端点发送执行结果。
 //
-// callbackURL、projectID、callbackToken 与 traceID 通常来自触发请求头与 TriggerContext，
+// callbackURL、projectID、callbackToken 与 traceID 通常来自触发请求头与 TriggerContext；
+// traceID 留空时自动回退读取 ctx 中注入的 TriggerContext.TraceID，保证异步回调透传原链路 TraceID；
 // 严禁在日志或错误信息中输出 callbackToken。
 func (c *CallbackClient) Report(
 	ctx context.Context,
@@ -76,8 +77,14 @@ func (c *CallbackClient) Report(
 	httpReq.Header.Set(contract.HeaderContentType, contract.ContentTypeJSON)
 	httpReq.Header.Set(contract.HeaderProjectID, projectID)
 	httpReq.Header.Set(contract.HeaderCallbackToken, callbackToken)
-	if traceID != "" {
-		httpReq.Header.Set(contract.HeaderTraceID, traceID)
+	trace := strings.TrimSpace(traceID)
+	if trace == "" && ctx != nil {
+		if info, ok := TriggerFromContext(ctx); ok {
+			trace = strings.TrimSpace(info.TraceID)
+		}
+	}
+	if trace != "" {
+		httpReq.Header.Set(contract.HeaderTraceID, trace)
 	}
 
 	resp, err := c.client.Do(httpReq)
@@ -102,6 +109,7 @@ func (c *CallbackClient) Report(
 //
 // callbackURL 支持传入触发时的原 X-Callback-URL（自动拼接 /heartbeat）或直接传入心跳 URL；
 // callbackToken 为触发请求头下发的 X-Callback-Token，严禁在日志或错误信息中输出。
+// 请求头透传触发时的 X-Trace-ID：优先取 req.TraceID（若传入），否则从触发上下文 ctx 中读取 TraceID。
 // 请求体中的 RunID 缺省时从 callbackURL 末段路径解析，ProjectID 缺省时使用 projectID 参数。
 func (c *CallbackClient) ExtendLease(
 	ctx context.Context,
@@ -140,6 +148,13 @@ func (c *CallbackClient) ExtendLease(
 	httpReq.Header.Set(contract.HeaderContentType, contract.ContentTypeJSON)
 	httpReq.Header.Set(contract.HeaderProjectID, projectID)
 	httpReq.Header.Set(contract.HeaderCallbackToken, callbackToken)
+	if traceID := strings.TrimSpace(req.TraceID); traceID != "" {
+		httpReq.Header.Set(contract.HeaderTraceID, traceID)
+	} else if ctx != nil {
+		if info, ok := TriggerFromContext(ctx); ok && strings.TrimSpace(info.TraceID) != "" {
+			httpReq.Header.Set(contract.HeaderTraceID, strings.TrimSpace(info.TraceID))
+		}
+	}
 
 	resp, err := c.client.Do(httpReq)
 	if err != nil {

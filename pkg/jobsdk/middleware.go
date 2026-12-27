@@ -76,6 +76,12 @@ func TriggerFromContext(ctx context.Context) (TriggerContext, bool) {
 	return info, ok
 }
 
+// WithTriggerContext 将已解析的触发元信息写入 context，便于异步任务在主请求结束后继续透传 TraceID。
+// 典型场景：处理器在 202 响应后启动后台协程执行长任务，需携带原触发上下文与 TraceID。
+func WithTriggerContext(ctx context.Context, info TriggerContext) context.Context {
+	return context.WithValue(ctx, triggerContextKey{}, info)
+}
+
 // VerifyMiddleware 返回入站请求验签中间件。
 //
 // 中间件自动读取并恢复原始请求体、校验 HMAC-SHA256 双 Key 签名与时间戳窗口、执行可选 Nonce
@@ -155,6 +161,7 @@ func VerifyMiddleware(cfg VerifyConfig) func(http.Handler) http.Handler {
 				fresh, nonceErr := cfg.NonceStore.CheckAndStore(r.Context(), projectID, nonce, nonceTTL)
 				if nonceErr != nil {
 					if errors.Is(nonceErr, context.Canceled) || errors.Is(nonceErr, context.DeadlineExceeded) {
+						// 客户端取消或超时时不输出响应体，避免向已断开连接写入。
 						return
 					}
 					writeErrorCode(w, http.StatusInternalServerError, contract.ErrorCodeInternalError, "Nonce 防重放校验失败")
