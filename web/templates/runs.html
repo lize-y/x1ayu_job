@@ -4,6 +4,9 @@
     <h1 class="page-title">{{t .Locale "nav.runs"}}</h1>
   </div>
   <div class="page-actions">
+    {{if hasPerm .Permissions "run:replay"}}
+    <button type="button" class="btn" data-open-dialog="replay-batch-dialog" data-replay-batch-open>{{t .Locale "runs.batch_replay"}}</button>
+    {{end}}
     {{$status := .Filter.Status}}
     <form id="runs-filter" class="filter-bar" method="get" action="/runs" hx-get="/runs" hx-target="#runs-table" hx-swap="outerHTML" hx-push-url="true">
       <label class="filter-select">
@@ -51,6 +54,73 @@
   {{end}}
 </section>
 {{end}}
+{{if hasPerm .Permissions "run:replay"}}
+<script>
+  (function () {
+    function checkedReplayBoxes() {
+      return Array.prototype.slice.call(document.querySelectorAll('input[data-replay-check]:checked'));
+    }
+    document.addEventListener('click', function (evt) {
+      var opener = evt.target.closest && evt.target.closest('[data-replay-batch-open]');
+      if (!opener) { return; }
+      var dialog = document.getElementById('replay-batch-dialog');
+      if (!dialog) { return; }
+      var list = dialog.querySelector('[data-replay-list]');
+      var inputs = dialog.querySelector('[data-replay-inputs]');
+      var title = dialog.querySelector('#replay-batch-title');
+      var confirm = dialog.querySelector('[data-replay-confirm]');
+      var checks = checkedReplayBoxes();
+      if (list) { list.textContent = ''; }
+      if (inputs) { inputs.textContent = ''; }
+      checks.forEach(function (check) {
+        var runID = check.getAttribute('data-run-id') || check.value;
+        var jobKey = check.getAttribute('data-job-key') || '-';
+        if (list) {
+          var item = document.createElement('div');
+          item.className = 'replay-item';
+          var main = document.createElement('div');
+          main.className = 'replay-item-main';
+          var job = document.createElement('span');
+          job.className = 'replay-item-job';
+          job.textContent = jobKey;
+          var run = document.createElement('span');
+          run.className = 'replay-item-run';
+          run.textContent = runID;
+          main.appendChild(job);
+          main.appendChild(run);
+          var pill = document.createElement('span');
+          pill.className = 'pill pill-danger';
+          pill.textContent = check.getAttribute('data-status-label') || '死信';
+          item.appendChild(main);
+          item.appendChild(pill);
+          list.appendChild(item);
+        }
+        if (inputs) {
+          var hidden = document.createElement('input');
+          hidden.type = 'hidden';
+          hidden.name = 'run_id';
+          hidden.value = runID;
+          inputs.appendChild(hidden);
+        }
+      });
+      if (title) {
+        var template = title.getAttribute('data-replay-title-template') || '';
+        if (template.indexOf('0') !== -1) {
+          title.textContent = template.replace('0', String(checks.length));
+        }
+      }
+      if (confirm) { confirm.disabled = checks.length === 0; }
+    });
+    document.addEventListener('change', function (evt) {
+      var toggleAll = evt.target.closest && evt.target.closest('[data-replay-check-all]');
+      if (!toggleAll) { return; }
+      document.querySelectorAll('input[data-replay-check]').forEach(function (checkbox) {
+        checkbox.checked = toggleAll.checked;
+      });
+    });
+  })();
+</script>
+{{end}}
 {{end}}
 
 {{define "runs_table"}}
@@ -62,6 +132,7 @@
     <table class="table">
       <thead>
         <tr>
+          {{if hasPerm .Permissions "run:replay"}}<th class="col-select"><input type="checkbox" data-replay-check-all aria-label="{{t .Locale "runs.select_col"}}"></th>{{end}}
           <th>{{t .Locale "runs.col.status"}}</th>
           <th>{{t .Locale "runs.col.job"}}</th>
           <th>{{t .Locale "runs.col.endpoint"}}</th>
@@ -73,6 +144,13 @@
       <tbody>
         {{range .Runs}}
         <tr class="{{if eq .RunID $.SelectedRunID}}is-selected{{end}}">
+          {{if hasPerm $.Permissions "run:replay"}}
+          <td class="col-select">
+            {{if eq .Status "DEAD"}}
+            <input type="checkbox" name="run_id" value="{{.RunID}}" data-replay-check data-run-id="{{.RunID}}" data-job-key="{{.JobKey}}" data-status-label="{{statusLabel $.Locale .Status}}" aria-label="{{t $.Locale "runs.select_col"}} {{.RunID}}">
+            {{end}}
+          </td>
+          {{end}}
           <td><span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span></td>
           <td>
             <div class="cell-main">{{.JobKey}}</div>
@@ -87,10 +165,7 @@
             <div class="row-actions">
               <a class="btn btn-secondary btn-small" href="/runs/{{pathEscape .RunID}}">{{t $.Locale "runs.detail"}}</a>
               {{if and (eq .Status "DEAD") (hasPerm $.Permissions "run:replay")}}
-              <form class="inline-form" method="post" action="/runs/{{pathEscape .RunID}}/replay" hx-post="/runs/{{pathEscape .RunID}}/replay" hx-target="#runs-table" hx-swap="outerHTML">
-                <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-                <button class="btn btn-danger btn-small" type="submit">{{t $.Locale "runs.replay"}}</button>
-              </form>
+              <button type="button" class="btn btn-danger btn-small" data-open-dialog="replay-single-dialog-{{.ID}}">{{t $.Locale "runs.replay"}}</button>
               {{end}}
             </div>
           </td>
@@ -101,6 +176,56 @@
   </div>
   {{else}}
   <div class="table-empty">{{t .Locale "runs.empty"}}</div>
+  {{end}}
+  {{if hasPerm .Permissions "run:replay"}}
+  {{range .Runs}}
+  {{if eq .Status "DEAD"}}
+  <dialog class="modal-dialog" id="replay-single-dialog-{{.ID}}" aria-labelledby="replay-single-title-{{.ID}}">
+    <form hx-post="/runs/{{pathEscape .RunID}}/replay" hx-target="#runs-table" hx-swap="outerHTML" method="post" action="/runs/{{pathEscape .RunID}}/replay">
+      <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+      <input type="hidden" name="origin" value="list">
+      <header class="dialog-header">
+        <h2 class="dialog-title" id="replay-single-title-{{.ID}}">{{t $.Locale "runs.replay_title" 1}}</h2>
+        <button type="button" class="dialog-close" data-close-dialog aria-label="{{t $.Locale "common.close"}}" title="{{t $.Locale "common.close"}}">×</button>
+      </header>
+      <div class="dialog-body">
+        <div class="alert alert-error" role="alert">{{t $.Locale "runs.replay_warning"}}</div>
+        <div class="replay-list">
+          <div class="replay-item">
+            <div class="replay-item-main">
+              <span class="replay-item-job">{{.JobKey}}</span>
+              <span class="replay-item-run">{{.RunID}}</span>
+            </div>
+            <span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{statusLabel $.Locale .Status}}</span>
+          </div>
+        </div>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="btn btn-secondary" data-close-dialog>{{t $.Locale "common.cancel"}}</button>
+        <button class="btn btn-danger" type="submit">{{t $.Locale "runs.replay_confirm"}}</button>
+      </footer>
+    </form>
+  </dialog>
+  {{end}}
+  {{end}}
+  <dialog class="modal-dialog" id="replay-batch-dialog" aria-labelledby="replay-batch-title">
+    <form data-replay-batch-form hx-post="/runs/replay-batch" hx-target="#runs-table" hx-swap="outerHTML" method="post" action="/runs/replay-batch">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <header class="dialog-header">
+        <h2 class="dialog-title" id="replay-batch-title" data-replay-title-template="{{t .Locale "runs.replay_title" 0}}">{{t .Locale "runs.replay_title" 0}}</h2>
+        <button type="button" class="dialog-close" data-close-dialog aria-label="{{t .Locale "common.close"}}" title="{{t .Locale "common.close"}}">×</button>
+      </header>
+      <div class="dialog-body">
+        <div class="alert alert-error" role="alert">{{t .Locale "runs.replay_warning"}}</div>
+        <div class="replay-list" data-replay-list></div>
+        <div data-replay-inputs></div>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="btn btn-secondary" data-close-dialog>{{t .Locale "common.cancel"}}</button>
+        <button class="btn btn-danger" type="submit" data-replay-confirm disabled>{{t .Locale "runs.replay_confirm"}}</button>
+      </footer>
+    </form>
+  </dialog>
   {{end}}
 </div>
 {{end}}

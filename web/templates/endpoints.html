@@ -99,7 +99,7 @@
             <div class="row-actions">
               <a class="btn btn-secondary btn-small" href="/jobs?project_id={{urlQuery .ProjectID}}">{{t $.Locale "endpoints.action.jobs"}}</a>
               {{if hasPerm $.Permissions "endpoint:write"}}
-              <button type="button" class="btn btn-secondary btn-small" data-open-dialog="endpoint-create-dialog" title="{{t $.Locale "endpoints.rotate_key"}}">{{t $.Locale "endpoints.action.key"}}</button>
+              <button type="button" class="btn btn-secondary btn-small" data-open-dialog="endpoint-key-dialog-{{.ID}}" title="{{t $.Locale "endpoints.rotate_key"}}">{{t $.Locale "endpoints.action.key"}}</button>
               <form class="inline-form" hx-post="/endpoints/{{pathEscape .ProjectID}}/toggle" hx-target="#endpoints-table" hx-swap="outerHTML">
                 <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
                 <button class="btn btn-secondary btn-small" type="submit">{{if eq .Status "ACTIVE"}}{{t $.Locale "endpoints.disable"}}{{else}}{{t $.Locale "endpoints.enable"}}{{end}}</button>
@@ -114,6 +114,52 @@
   </div>
   {{else}}
   <div class="table-empty">{{t .Locale "endpoints.empty"}}</div>
+  {{end}}
+  {{if hasPerm .Permissions "endpoint:write"}}
+  {{range .Endpoints}}
+  <dialog class="modal-dialog" id="endpoint-key-dialog-{{.ID}}" aria-labelledby="endpoint-key-title-{{.ID}}">
+    <form hx-post="/endpoints/{{pathEscape .ProjectID}}/rotate-key" hx-target="#endpoints-table" hx-swap="outerHTML" method="post" action="/endpoints/{{pathEscape .ProjectID}}/rotate-key">
+      <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+      <header class="dialog-header">
+        <h2 class="dialog-title" id="endpoint-key-title-{{.ID}}">{{t $.Locale "endpoints.rotate_title" .ProjectID}}</h2>
+        <button type="button" class="dialog-close" data-close-dialog aria-label="{{t $.Locale "common.close"}}" title="{{t $.Locale "common.close"}}">×</button>
+      </header>
+      <div class="dialog-body">
+        <div class="key-current">
+          <div>
+            <span class="key-current-label">{{t $.Locale "endpoints.current_key"}}</span>
+            <div class="key-current-id">{{if .ActiveKeyID}}{{.ActiveKeyID}}{{else}}-{{end}}</div>
+          </div>
+          <span class="pill pill-success"><span class="pill-dot"></span>{{t $.Locale "endpoints.key_active"}}</span>
+        </div>
+        {{if or .SecondaryKeyID .SecondarySecretConfigured}}
+        <div class="key-secondary-row">
+          <div>
+            <span class="key-current-label">{{t $.Locale "endpoints.secondary_key_label"}}</span>
+            <div class="key-secondary-id">{{if .SecondaryKeyID}}{{.SecondaryKeyID}}{{else}}-{{end}}</div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-small" hx-post="/endpoints/{{pathEscape .ProjectID}}/clear-secondary-key" hx-target="#endpoints-table" hx-swap="outerHTML">{{t $.Locale "endpoints.clear_secondary"}}</button>
+        </div>
+        {{end}}
+        <div class="form-stack">
+          <label class="field">
+            <span class="field-label">{{t $.Locale "endpoints.new_key_id"}}</span>
+            <input class="input" type="text" name="new_key_id" placeholder="k_202701_v3" required>
+          </label>
+          <label class="field">
+            <span class="field-label">{{t $.Locale "endpoints.new_secret"}}</span>
+            <input class="input" type="password" name="new_secret" autocomplete="off" placeholder="{{t $.Locale "endpoints.secret_placeholder"}}" required>
+          </label>
+        </div>
+        <div class="alert alert-info">{{t $.Locale "endpoints.rotate_notice"}}</div>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="btn btn-secondary" data-close-dialog>{{t $.Locale "common.cancel"}}</button>
+        <button class="btn" type="submit">{{t $.Locale "endpoints.rotate_confirm"}}</button>
+      </footer>
+    </form>
+  </dialog>
+  {{end}}
   {{end}}
 </div>
 {{end}}

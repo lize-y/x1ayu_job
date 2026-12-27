@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -730,4 +731,328 @@ WHERE project_id = $1 AND job_key = $2
 	if runCount != 1 {
 		t.Fatalf("幂等冲突后 job_runs 数量 = %d, want 1", runCount)
 	}
+}
+
+func TestStoreIntegrationEndpointKeyRotationAndClear(t *testing.T) {
+	pool := newIntegrationPool(t)
+	store := NewStore(pool)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	projectID := fmt.Sprintf("itest-rotate-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		if _, err := pool.Exec(cleanupCtx, `DELETE FROM project_endpoints WHERE project_id = $1`, projectID); err != nil {
+			t.Logf("清理接入点 %s 失败: %v", projectID, err)
+		}
+	})
+
+	created, err := store.CreateEndpoint(ctx, CreateEndpointParams{
+		ProjectID:     projectID,
+		Name:          "密钥轮换测试接入点",
+		BaseURL:       "http://127.0.0.1:18080",
+		ActiveKeyID:   "k_v1",
+		ActiveSecret:  "secret-v1",
+		HTTPTimeoutMS: 500,
+	})
+	if err != nil {
+		t.Fatalf("创建接入点失败: %v", err)
+	}
+	if created.ActiveKeyID != "k_v1" || created.ActiveSecret != "secret-v1" ||
+		created.SecondaryKeyID != "" || created.SecondarySecret != "" {
+		t.Fatalf("初始密钥配置异常: %+v", created)
+	}
+
+	if _, rotateErr := store.RotateEndpointKey(ctx, projectID, "", "secret-v2"); rotateErr == nil {
+		t.Fatal("新 Key ID 为空时应返回错误")
+	}
+	if _, rotateErr := store.RotateEndpointKey(ctx, projectID, "k_v2", ""); rotateErr == nil {
+		t.Fatal("新 Secret 为空时应返回错误")
+	}
+
+	rotated, err := store.RotateEndpointKey(ctx, projectID, "k_v2", "secret-v2")
+	if err != nil {
+		t.Fatalf("首次轮换密钥失败: %v", err)
+	}
+	if rotated.ActiveKeyID != "k_v2" || rotated.ActiveSecret != "secret-v2" ||
+		rotated.SecondaryKeyID != "k_v1" || rotated.SecondarySecret != "secret-v1" {
+		t.Fatalf("首次轮换后密钥配置异常: %+v", rotated)
+	}
+	persisted, err := store.GetEndpointByProjectID(ctx, projectID)
+	if err != nil {
+		t.Fatalf("查询轮换后接入点失败: %v", err)
+	}
+	if persisted.ActiveKeyID != "k_v2" || persisted.ActiveSecret != "secret-v2" ||
+		persisted.SecondaryKeyID != "k_v1" || persisted.SecondarySecret != "secret-v1" {
+		t.Fatalf("轮换结果未正确落库: %+v", persisted)
+	}
+
+	if _, rotateErr := store.RotateEndpointKey(ctx, projectID, "k_v2", "secret-v3"); rotateErr == nil {
+		t.Fatal("新 Key ID 与当前主 Key 相同时应拒绝轮换")
+	}
+	if _, rotateErr := store.RotateEndpointKey(ctx, projectID+"-missing", "k_v9", "secret-v9"); !errors.Is(rotateErr, ErrNotFound) {
+		t.Fatalf("不存在接入点轮换应返回 ErrNotFound，实际 %v", rotateErr)
+	}
+
+	rotatedAgain, err := store.RotateEndpointKey(ctx, projectID, "k_v3", "secret-v3")
+	if err != nil {
+		t.Fatalf("再次轮换密钥失败: %v", err)
+	}
+	if rotatedAgain.ActiveKeyID != "k_v3" || rotatedAgain.ActiveSecret != "secret-v3" ||
+		rotatedAgain.SecondaryKeyID != "k_v2" || rotatedAgain.SecondarySecret != "secret-v2" {
+		t.Fatalf("再次轮换后密钥配置异常: %+v", rotatedAgain)
+	}
+
+	cleared, err := store.ClearEndpointSecondaryKey(ctx, projectID)
+	if err != nil {
+		t.Fatalf("清理备密钥失败: %v", err)
+	}
+	if cleared.ActiveKeyID != "k_v3" || cleared.ActiveSecret != "secret-v3" ||
+		cleared.SecondaryKeyID != "" || cleared.SecondarySecret != "" {
+		t.Fatalf("清理备密钥后配置异常: %+v", cleared)
+	}
+	persisted, err = store.GetEndpointByProjectID(ctx, projectID)
+	if err != nil {
+		t.Fatalf("查询清理后接入点失败: %v", err)
+	}
+	if persisted.SecondaryKeyID != "" || persisted.SecondarySecret != "" ||
+		persisted.ActiveKeyID != "k_v3" || persisted.ActiveSecret != "secret-v3" {
+		t.Fatalf("清理备密钥结果未正确落库: %+v", persisted)
+	}
+	if _, err := store.ClearEndpointSecondaryKey(ctx, projectID+"-missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("不存在接入点清理备密钥应返回 ErrNotFound，实际 %v", err)
+	}
+}
+
+func TestStoreIntegrationReplayDeadRuns(t *testing.T) {
+	pool := newIntegrationPool(t)
+	store := NewStore(pool)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	projectID := fmt.Sprintf("itest-replay-%d", time.Now().UnixNano())
+	jobKey := "manual-replay-job"
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		if _, err := pool.Exec(cleanupCtx, `DELETE FROM project_endpoints WHERE project_id = $1`, projectID); err != nil {
+			t.Logf("清理接入点 %s 失败: %v", projectID, err)
+		}
+	})
+
+	if _, err := store.CreateEndpoint(ctx, CreateEndpointParams{
+		ProjectID:     projectID,
+		Name:          "死信重放测试接入点",
+		BaseURL:       "http://127.0.0.1:18080",
+		ActiveKeyID:   "k_replay",
+		ActiveSecret:  "secret-replay",
+		HTTPTimeoutMS: 500,
+	}); err != nil {
+		t.Fatalf("创建接入点失败: %v", err)
+	}
+	if _, err := store.CreateJobDefinition(ctx, CreateJobDefinitionParams{
+		ProjectID:           projectID,
+		JobKey:              jobKey,
+		Name:                "死信重放测试任务",
+		TargetPath:          "/jobs/replay",
+		HTTPMethod:          HTTPMethodPost,
+		ScheduleType:        ScheduleTypeManual,
+		MaxRetries:          4,
+		DispatchLeaseTTLSec: 10,
+		AcceptedLeaseTTLSec: 60,
+		Status:              JobStatusEnabled,
+	}); err != nil {
+		t.Fatalf("创建任务定义失败: %v", err)
+	}
+
+	createDeadRun := func(seq int, payload string) JobRun {
+		t.Helper()
+		run, createErr := store.CreateManualRun(ctx, CreateManualRunParams{
+			ProjectID:      projectID,
+			JobKey:         jobKey,
+			IdempotencyKey: fmt.Sprintf("%s:%s:seq:%d:%d", projectID, jobKey, time.Now().UnixNano(), seq),
+			Payload:        []byte(payload),
+			TraceID:        fmt.Sprintf("trace-original-%d", seq),
+			ScheduledAt:    time.Now().UTC().Add(-time.Minute),
+		})
+		if createErr != nil {
+			t.Fatalf("创建第 %d 条原始执行记录失败: %v", seq, createErr)
+		}
+		finishedAt := time.Now().UTC().Truncate(time.Second)
+		if _, execErr := pool.Exec(ctx, `
+UPDATE job_runs
+SET status = 'DEAD',
+    attempt = 2,
+    last_http_status = 500,
+    last_error = 'synthetic dead failure',
+    finished_at = $2,
+    updated_at = NOW()
+WHERE run_id = $1
+`, run.RunID, finishedAt); execErr != nil {
+			t.Fatalf("构造第 %d 条 DEAD 记录失败: %v", seq, execErr)
+		}
+		dead, getErr := store.GetRunByRunID(ctx, run.RunID)
+		if getErr != nil {
+			t.Fatalf("查询第 %d 条 DEAD 记录失败: %v", seq, getErr)
+		}
+		return dead
+	}
+
+	deadA := createDeadRun(1, `{"batch_size":11}`)
+	deadSnapshot := deadA
+
+	replayed, err := store.ReplayDeadRun(ctx, deadA.RunID)
+	if err != nil {
+		t.Fatalf("重放 DEAD 记录失败: %v", err)
+	}
+	if replayed.ID == 0 || replayed.RunID == "" || replayed.RunID == deadA.RunID {
+		t.Fatalf("重放生成的新 run_id 异常: %+v", replayed)
+	}
+	if replayed.ParentRunID == nil || *replayed.ParentRunID != deadA.RunID {
+		t.Fatalf("重放记录 parent_run_id 异常: %+v", replayed)
+	}
+	if replayed.Status != RunStatusPending || replayed.Attempt != 0 || !replayed.IsReplay {
+		t.Fatalf("重放记录初始状态异常: %+v", replayed)
+	}
+	if replayed.ProjectID != deadA.ProjectID || replayed.JobKey != deadA.JobKey ||
+		replayed.MaxRetries != deadA.MaxRetries || !bytes.Equal(replayed.Payload, deadA.Payload) {
+		t.Fatalf("重放记录未继承原始业务字段: %+v", replayed)
+	}
+	if replayed.IdempotencyKey == "" || replayed.IdempotencyKey == deadA.IdempotencyKey {
+		t.Fatalf("重放记录应生成唯一幂等键: %q", replayed.IdempotencyKey)
+	}
+	if replayed.TraceID == "" || replayed.TraceID == deadA.TraceID {
+		t.Fatalf("重放记录应生成新的 trace_id: %q", replayed.TraceID)
+	}
+	if replayed.LeaseUntil != nil || replayed.FinishedAt != nil || replayed.LastHTTPStatus != nil ||
+		replayed.LastError != "" || replayed.CallbackTokenHash != "" {
+		t.Fatalf("重放记录不应继承终态或租约字段: %+v", replayed)
+	}
+	if replayed.NextRunAt.IsZero() || replayed.ScheduledAt.IsZero() {
+		t.Fatalf("重放记录时间字段异常: %+v", replayed)
+	}
+
+	afterReplay, err := store.GetRunByRunID(ctx, deadA.RunID)
+	if err != nil {
+		t.Fatalf("重放后查询原 DEAD 记录失败: %v", err)
+	}
+	assertJobRunUnchanged(t, "单条重放后原 DEAD 记录", deadSnapshot, afterReplay)
+
+	pendingRun, err := store.CreateManualRun(ctx, CreateManualRunParams{
+		ProjectID:      projectID,
+		JobKey:         jobKey,
+		IdempotencyKey: fmt.Sprintf("%s:%s:pending:%d", projectID, jobKey, time.Now().UnixNano()),
+		Payload:        []byte(`{"batch_size":5}`),
+		TraceID:        "trace-pending",
+		ScheduledAt:    time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("创建 PENDING 执行记录失败: %v", err)
+	}
+	if _, replayErr := store.ReplayDeadRun(ctx, pendingRun.RunID); !errors.Is(replayErr, ErrStateConflict) {
+		t.Fatalf("非 DEAD 记录重放应返回 ErrStateConflict，实际 %v", replayErr)
+	}
+	if _, replayErr := store.ReplayDeadRun(ctx, "missing-"+projectID); !errors.Is(replayErr, ErrNotFound) {
+		t.Fatalf("不存在记录重放应返回 ErrNotFound，实际 %v", replayErr)
+	}
+
+	deadB := createDeadRun(2, `{"batch_size":22}`)
+	deadC := createDeadRun(3, `{"batch_size":33}`)
+	deadBSnapshot := deadB
+	deadCSnapshot := deadC
+	missingID := "missing-batch-" + projectID
+
+	batch, err := store.ReplayDeadRunsBatch(ctx, []string{
+		deadB.RunID, deadC.RunID, deadB.RunID, missingID, pendingRun.RunID, "  ",
+	})
+	if err != nil {
+		t.Fatalf("批量重放返回错误: %v", err)
+	}
+	if batch.Requested != 4 {
+		t.Fatalf("批量重放去重后数量 = %d，期望 4", batch.Requested)
+	}
+	if len(batch.Replayed) != 2 {
+		t.Fatalf("批量重放成功数量 = %d，期望 2（skipped=%+v）", len(batch.Replayed), batch.Skipped)
+	}
+	if len(batch.Skipped) != 2 {
+		t.Fatalf("批量重放跳过数量 = %d，期望 2（skipped=%+v）", len(batch.Skipped), batch.Skipped)
+	}
+	parentIDs := map[string]bool{deadB.RunID: true, deadC.RunID: true}
+	for i := range batch.Replayed {
+		item := batch.Replayed[i]
+		if item.Status != RunStatusPending || !item.IsReplay || item.ParentRunID == nil || !parentIDs[*item.ParentRunID] {
+			t.Fatalf("批量重放第 %d 条记录异常: %+v", i, item)
+		}
+	}
+	skippedIDs := map[string]string{}
+	for i := range batch.Skipped {
+		skippedIDs[batch.Skipped[i].RunID] = batch.Skipped[i].Reason
+		if strings.TrimSpace(batch.Skipped[i].Reason) == "" {
+			t.Fatalf("跳过原因不应为空: %+v", batch.Skipped[i])
+		}
+	}
+	if _, ok := skippedIDs[missingID]; !ok {
+		t.Fatalf("跳过列表缺少不存在记录 %s: %+v", missingID, batch.Skipped)
+	}
+	if _, ok := skippedIDs[pendingRun.RunID]; !ok {
+		t.Fatalf("跳过列表缺少非 DEAD 记录 %s: %+v", pendingRun.RunID, batch.Skipped)
+	}
+	if _, ok := skippedIDs[deadB.RunID]; ok {
+		t.Fatalf("重复提交的 DEAD 记录不应被拒绝: %+v", batch.Skipped)
+	}
+
+	afterB, err := store.GetRunByRunID(ctx, deadB.RunID)
+	if err != nil {
+		t.Fatalf("批量重放后查询原 DEAD 记录 B 失败: %v", err)
+	}
+	assertJobRunUnchanged(t, "批量重放后原 DEAD 记录 B", deadBSnapshot, afterB)
+	afterC, err := store.GetRunByRunID(ctx, deadC.RunID)
+	if err != nil {
+		t.Fatalf("批量重放后查询原 DEAD 记录 C 失败: %v", err)
+	}
+	assertJobRunUnchanged(t, "批量重放后原 DEAD 记录 C", deadCSnapshot, afterC)
+
+	if _, err := store.ReplayDeadRunsBatch(ctx, nil); err == nil {
+		t.Fatal("空批量重放应返回错误")
+	}
+	tooMany := make([]string, 0, MaxReplayBatchSize+1)
+	for i := 0; i <= MaxReplayBatchSize; i++ {
+		tooMany = append(tooMany, fmt.Sprintf("missing-%d-%d", i, time.Now().UnixNano()))
+	}
+	if _, err := store.ReplayDeadRunsBatch(ctx, tooMany); err == nil {
+		t.Fatalf("超过 %d 条批量重放应返回错误", MaxReplayBatchSize)
+	}
+}
+
+func assertJobRunUnchanged(t *testing.T, label string, want, got JobRun) {
+	t.Helper()
+	if want.ID != got.ID || want.RunID != got.RunID || want.ParentRunID != nil || got.ParentRunID != nil ||
+		want.ProjectID != got.ProjectID || want.JobKey != got.JobKey ||
+		want.IdempotencyKey != got.IdempotencyKey || want.Status != got.Status ||
+		want.Attempt != got.Attempt || want.MaxRetries != got.MaxRetries ||
+		!want.ScheduledAt.Equal(got.ScheduledAt) || !want.NextRunAt.Equal(got.NextRunAt) ||
+		(want.LeaseUntil == nil) != (got.LeaseUntil == nil) ||
+		want.CallbackTokenHash != got.CallbackTokenHash ||
+		!bytes.Equal(want.Payload, got.Payload) || want.TraceID != got.TraceID ||
+		want.IsReplay != got.IsReplay || want.LastError != got.LastError ||
+		!timePtrEqual(want.FinishedAt, got.FinishedAt) ||
+		!intPtrEqual(want.LastHTTPStatus, got.LastHTTPStatus) ||
+		!want.CreatedAt.Equal(got.CreatedAt) || !want.UpdatedAt.Equal(got.UpdatedAt) {
+		t.Fatalf("%s被修改: want=%+v got=%+v", label, want, got)
+	}
+}
+
+func timePtrEqual(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
+}
+
+func intPtrEqual(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }

@@ -75,6 +75,8 @@ const (
 	DefaultHTTPTimeoutMS    = 5000
 	MaxErrorBytes           = 1024
 	MaxResponseSummaryBytes = 4096
+	// MaxReplayBatchSize 表示单次批量死信重放允许的最大去重后条数。
+	MaxReplayBatchSize = 50
 )
 
 // 调度存储与状态机哨兵错误。
@@ -289,4 +291,20 @@ type CreateManualRunParams struct {
 	ParentRunID    *string
 	IsReplay       bool
 	ScheduledAt    time.Time
+}
+
+// ReplaySkip 表示批量死信重放中被跳过或失败的执行记录及原因。
+type ReplaySkip struct {
+	RunID  string
+	Reason string
+}
+
+// BatchReplayResult 表示一次批量死信重放的处理结果。
+type BatchReplayResult struct {
+	// Requested 为去重后的待重放记录数量。
+	Requested int
+	// Replayed 为成功新建的重放执行记录列表。
+	Replayed []JobRun
+	// Skipped 为未重放记录及原因列表。
+	Skipped []ReplaySkip
 }

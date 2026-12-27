@@ -1,10 +1,12 @@
 package httpadmin
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -152,6 +154,9 @@ func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		writeGenericError(w, r, http.StatusInternalServerError)
 		return
 	}
+	if replayed := sanitizeRunIDForNotice(r.URL.Query().Get("replayed")); replayed != "" {
+		page.Message = fmt.Sprintf("重放成功，新 Run ID：%s", replayed)
+	}
 	if isAPIRequest(r) {
 		writeJSON(w, http.StatusOK, map[string]any{"data": page.Runs})
 		return
@@ -160,7 +165,7 @@ func (h *Handler) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	if isHXRequest(r) {
 		fragment = "runs_table"
 	}
-	h.renderRunsPage(w, r, fragment, http.StatusOK, page)
+	h.renderRunsPage(w, r, fragment, page)
 }
 
 func (h *Handler) handleRunDetail(w http.ResponseWriter, r *http.Request) {
@@ -218,6 +223,237 @@ func (h *Handler) handleRunDetail(w http.ResponseWriter, r *http.Request) {
 		h.renderFailed(r.Context(), err)
 		writeGenericError(w, r, http.StatusInternalServerError)
 	}
+}
+
+func (h *Handler) handleReplayRun(w http.ResponseWriter, r *http.Request) {
+	runID := strings.TrimSpace(r.PathValue("run_id"))
+	if runID == "" {
+		h.respondRunsError(w, r, http.StatusBadRequest, "执行记录标识不合法")
+		return
+	}
+	if h.scheduler == nil {
+		h.logError(r.Context(), "重放执行记录失败", fmt.Errorf("未配置调度存储"))
+		h.respondRunsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
+		return
+	}
+	origin := replayOriginFromRequest(r)
+
+	replayed, err := h.scheduler.ReplayDeadRun(r.Context(), runID)
+	if err != nil {
+		h.logError(r.Context(), "重放执行记录失败", err)
+		status, message := errorMessageFor(err)
+		h.respondReplayError(w, r, status, message, origin)
+		return
+	}
+	if auditErr := h.recordAudit(r.Context(), r, "run.replay", "job_run", replayed.RunID, map[string]any{
+		"run_id":        replayed.RunID,
+		"new_run_id":    replayed.RunID,
+		"parent_run_id": runID,
+		"project_id":    replayed.ProjectID,
+		"job_key":       replayed.JobKey,
+		"is_replay":     replayed.IsReplay,
+	}); auditErr != nil {
+		h.logError(r.Context(), "记录死信重放审计日志失败", auditErr)
+		h.respondReplayError(w, r, http.StatusInternalServerError, "操作已完成但审计记录失败，请稍后重试", origin)
+		return
+	}
+
+	if isAPIRequest(r) {
+		writeJSON(w, http.StatusCreated, map[string]any{"data": toJobRunView(replayed)})
+		return
+	}
+	if isHXRequest(r) {
+		if origin == "detail" {
+			w.Header().Set("HX-Trigger", "close-dialog")
+			w.Header().Set("HX-Redirect", "/runs?replayed="+url.QueryEscape(replayed.RunID))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		page, loadErr := h.loadRunsPage(r, scheduler.JobRunFilter{}, "")
+		if loadErr != nil {
+			h.logError(r.Context(), "重放执行记录后加载页面失败", loadErr)
+			writeGenericError(w, r, http.StatusInternalServerError)
+			return
+		}
+		page.Message = fmt.Sprintf("重放成功，新 Run ID：%s", replayed.RunID)
+		w.Header().Set("HX-Trigger", "close-dialog")
+		h.renderRunsPage(w, r, "runs_table", page)
+		return
+	}
+	http.Redirect(w, r, "/runs?replayed="+url.QueryEscape(replayed.RunID), http.StatusSeeOther)
+}
+
+func (h *Handler) handleReplayRunsBatch(w http.ResponseWriter, r *http.Request) {
+	if h.scheduler == nil {
+		h.logError(r.Context(), "批量重放执行记录失败", fmt.Errorf("未配置调度存储"))
+		h.respondRunsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
+		return
+	}
+	runIDs, err := decodeReplayBatchInput(r)
+	if err != nil || len(runIDs) == 0 {
+		h.respondRunsError(w, r, http.StatusBadRequest, "请选择需要重放的失败任务")
+		return
+	}
+
+	result, err := h.scheduler.ReplayDeadRunsBatch(r.Context(), runIDs)
+	if err != nil {
+		h.logError(r.Context(), "批量重放执行记录失败", err)
+		status, message := errorMessageFor(err)
+		h.respondReplayError(w, r, status, message, replayOriginFromRequest(r))
+		return
+	}
+
+	newRunIDs := make([]string, 0, len(result.Replayed))
+	replayedViews := make([]JobRunView, 0, len(result.Replayed))
+	for i := range result.Replayed {
+		newRunIDs = append(newRunIDs, result.Replayed[i].RunID)
+		replayedViews = append(replayedViews, toJobRunView(result.Replayed[i]))
+	}
+	skippedItems := make([]map[string]string, 0, len(result.Skipped))
+	for i := range result.Skipped {
+		skippedItems = append(skippedItems, map[string]string{
+			"run_id": result.Skipped[i].RunID,
+			"reason": result.Skipped[i].Reason,
+		})
+	}
+	if auditErr := h.recordAudit(r.Context(), r, "run.replay_batch", "job_run", "batch", map[string]any{
+		"requested":   result.Requested,
+		"new_run_ids": newRunIDs,
+		"skipped":     skippedItems,
+	}); auditErr != nil {
+		h.logError(r.Context(), "记录批量死信重放审计日志失败", auditErr)
+		h.respondReplayError(w, r, http.StatusInternalServerError, "操作已完成但审计记录失败，请稍后重试", replayOriginFromRequest(r))
+		return
+	}
+
+	if isAPIRequest(r) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"data": map[string]any{
+				"requested": result.Requested,
+				"replayed":  replayedViews,
+				"skipped":   skippedItems,
+			},
+		})
+		return
+	}
+	if isHXRequest(r) {
+		page, loadErr := h.loadRunsPage(r, scheduler.JobRunFilter{}, "")
+		if loadErr != nil {
+			h.logError(r.Context(), "批量重放后加载页面失败", loadErr)
+			writeGenericError(w, r, http.StatusInternalServerError)
+			return
+		}
+		page.Message = formatBatchReplayMessage(result, newRunIDs)
+		w.Header().Set("HX-Trigger", "close-dialog")
+		h.renderRunsPage(w, r, "runs_table", page)
+		return
+	}
+	http.Redirect(w, r, "/runs", http.StatusSeeOther)
+}
+
+func formatBatchReplayMessage(result scheduler.BatchReplayResult, newRunIDs []string) string {
+	if len(result.Replayed) == 0 {
+		return fmt.Sprintf("批量重放未执行，%d 条记录被跳过", len(result.Skipped))
+	}
+	message := fmt.Sprintf("批量重放成功 %d 条", len(result.Replayed))
+	if len(result.Skipped) > 0 {
+		message += fmt.Sprintf("，跳过 %d 条", len(result.Skipped))
+	}
+	if len(newRunIDs) > 0 {
+		message += "；新 Run ID：" + strings.Join(newRunIDs, "、")
+	}
+	return message
+}
+
+func (h *Handler) respondReplayError(w http.ResponseWriter, r *http.Request, status int, message, origin string) {
+	if isAPIRequest(r) {
+		writeJSONError(w, status, "RUN_OPERATION_FAILED", message)
+		return
+	}
+	if isHXRequest(r) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		if origin == "detail" {
+			fragment := `<div id="run-replay-result"><div class="alert alert-error" role="alert">` + html.EscapeString(message) + `</div></div>`
+			if _, err := w.Write([]byte(fragment)); err != nil {
+				h.logError(r.Context(), "写入重放错误片段失败", err)
+			}
+			return
+		}
+		page, loadErr := h.loadRunsPage(r, scheduler.JobRunFilter{}, message)
+		if loadErr != nil {
+			h.logError(r.Context(), "加载执行记录错误页面失败", loadErr)
+			writeGenericError(w, r, http.StatusInternalServerError)
+			return
+		}
+		h.renderRunsPage(w, r, "runs_table", page)
+		return
+	}
+	http.Error(w, message, status)
+}
+
+func replayOriginFromRequest(r *http.Request) string {
+	if origin := strings.TrimSpace(r.URL.Query().Get("origin")); origin != "" {
+		return origin
+	}
+	if isJSONContent(r) {
+		return ""
+	}
+	if err := r.ParseForm(); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(r.PostFormValue("origin"))
+}
+
+func decodeReplayBatchInput(r *http.Request) ([]string, error) {
+	if isJSONContent(r) {
+		var payload struct {
+			RunIDs []string `json:"run_ids"`
+			RunID  string   `json:"run_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(payload.RunIDs)+1)
+		ids = append(ids, payload.RunIDs...)
+		if strings.TrimSpace(payload.RunID) != "" {
+			ids = append(ids, payload.RunID)
+		}
+		return splitRunIDValues(ids), nil
+	}
+	if err := r.ParseForm(); err != nil {
+		return nil, err
+	}
+	values := make([]string, 0, len(r.PostForm["run_ids"])+len(r.PostForm["run_id"]))
+	values = append(values, r.PostForm["run_ids"]...)
+	values = append(values, r.PostForm["run_id"]...)
+	return splitRunIDValues(values), nil
+}
+
+func splitRunIDValues(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, raw := range values {
+		for _, part := range strings.Split(raw, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return out
+}
+
+func sanitizeRunIDForNotice(raw string) string {
+	runID := strings.TrimSpace(raw)
+	if runID == "" || len(runID) > 128 {
+		return ""
+	}
+	for _, r := range runID {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return ""
+	}
+	return runID
 }
 
 func (h *Handler) respondRunsError(w http.ResponseWriter, r *http.Request, status int, message string) {
@@ -318,8 +554,8 @@ func (h *Handler) loadRunsPage(r *http.Request, filter scheduler.JobRunFilter, e
 	return page, nil
 }
 
-func (h *Handler) renderRunsPage(w http.ResponseWriter, r *http.Request, fragment string, status int, page RunsPage) {
-	if err := h.renderer.Render(w, "runs", fragment, status, page); err != nil {
+func (h *Handler) renderRunsPage(w http.ResponseWriter, r *http.Request, fragment string, page RunsPage) {
+	if err := h.renderer.Render(w, "runs", fragment, http.StatusOK, page); err != nil {
 		h.renderFailed(r.Context(), err)
 		writeGenericError(w, r, http.StatusInternalServerError)
 	}

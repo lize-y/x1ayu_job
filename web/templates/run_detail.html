@@ -1,14 +1,17 @@
 {{define "content"}}
+{{$run := .Run}}
 <div class="page-header">
   <div class="page-header-title">
     <h1 class="page-title">{{t .Locale "run_detail.title"}}</h1>
   </div>
   <div class="page-actions">
+    {{if and (eq $run.Status "DEAD") (hasPerm .Permissions "run:replay")}}
+    <button type="button" class="btn btn-danger" data-open-dialog="run-detail-replay-dialog">{{t .Locale "runs.replay"}}</button>
+    {{end}}
     <a class="btn btn-secondary" href="/runs">{{t .Locale "common.back"}}</a>
   </div>
 </div>
 
-{{$run := .Run}}
 <section class="card">
   <div class="card-header">
     <span class="card-title">{{t .Locale "run_detail.summary"}}</span>
@@ -56,4 +59,34 @@
     {{end}}
   </div>
 </section>
+
+{{if and (eq $run.Status "DEAD") (hasPerm .Permissions "run:replay")}}
+<dialog class="modal-dialog" id="run-detail-replay-dialog" aria-labelledby="run-detail-replay-title">
+  <form hx-post="/runs/{{pathEscape $run.RunID}}/replay" hx-target="#run-replay-result" hx-swap="outerHTML" method="post" action="/runs/{{pathEscape $run.RunID}}/replay">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <input type="hidden" name="origin" value="detail">
+    <header class="dialog-header">
+      <h2 class="dialog-title" id="run-detail-replay-title">{{t .Locale "runs.replay_title" 1}}</h2>
+      <button type="button" class="dialog-close" data-close-dialog aria-label="{{t .Locale "common.close"}}" title="{{t .Locale "common.close"}}">×</button>
+    </header>
+    <div class="dialog-body">
+      <div class="alert alert-error" role="alert">{{t .Locale "runs.replay_warning"}}</div>
+      <div class="replay-list">
+        <div class="replay-item">
+          <div class="replay-item-main">
+            <span class="replay-item-job">{{$run.JobKey}}</span>
+            <span class="replay-item-run">{{$run.RunID}}</span>
+          </div>
+          <span class="{{statusPill $run.Status}}"><span class="pill-dot"></span>{{statusLabel .Locale $run.Status}}</span>
+        </div>
+      </div>
+    </div>
+    <footer class="dialog-footer">
+      <button type="button" class="btn btn-secondary" data-close-dialog>{{t .Locale "common.cancel"}}</button>
+      <button class="btn btn-danger" type="submit">{{t .Locale "runs.replay_confirm"}}</button>
+    </footer>
+  </form>
+</dialog>
+{{end}}
+<div id="run-replay-result" aria-live="polite"></div>
 {{end}}
