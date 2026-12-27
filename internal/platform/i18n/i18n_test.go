@@ -6,8 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/lize-y/x1ayu_job/internal/platform/apperr"
 )
 
 func TestNormalizeLocale(t *testing.T) {
@@ -48,8 +46,8 @@ func TestT(t *testing.T) {
 		args   []any
 		want   string
 	}{
-		{name: "中文默认文案", locale: LocaleZhCN, key: apperr.MessageKeyInvalidArgument, want: "请求参数不合法"},
-		{name: "英文错误文案", locale: LocaleEnUS, key: apperr.MessageKeyNotFound, want: "The requested resource was not found"},
+		{name: "中文字符串键文案", locale: LocaleZhCN, key: "common.app_name", want: "任务调度管理台"},
+		{name: "英文字符串键文案", locale: LocaleEnUS, key: "common.app_name", want: "Job Scheduling Console"},
 		{name: "管理台通用文案", locale: LocaleEnUS, key: "common.save", want: "Save"},
 		{name: "未知语言回退中文", locale: "fr-FR", key: "common.login", want: "登录"},
 		{name: "缺少文案回退键名", locale: LocaleEnUS, key: "missing.key", want: "missing.key"},
@@ -71,52 +69,8 @@ func TestTTemplateArguments(t *testing.T) {
 	if got := T(LocaleZhCN, "missing %s %d", "run_id", 2); got != "missing run_id 2" {
 		t.Fatalf("带参数翻译结果 = %q", got)
 	}
-	if got := T(LocaleZhCN, apperr.MessageKeyNotFound); strings.Contains(got, "%") {
+	if got := T(LocaleZhCN, "common.app_name"); strings.Contains(got, "%") {
 		t.Fatalf("无参数文案不应残留占位符: %q", got)
-	}
-}
-
-func TestErrorMessage(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		locale string
-		err    *apperr.AppError
-		want   string
-	}{
-		{
-			name:   "中文限流错误",
-			locale: LocaleZhCN,
-			err:    apperr.RateLimited("", nil),
-			want:   "请求过于频繁，请稍后重试",
-		},
-		{
-			name:   "英文内部错误",
-			locale: LocaleEnUS,
-			err:    apperr.Internal("", nil),
-			want:   "Internal server error, please try again later",
-		},
-		{
-			name:   "nil 回退内部错误",
-			locale: LocaleEnUS,
-			err:    nil,
-			want:   "Internal server error, please try again later",
-		},
-		{
-			name:   "未知文案键回退错误默认文案",
-			locale: "fr-FR",
-			err:    apperr.New(apperr.CodeInvalidArgument, http.StatusBadRequest, "custom.unknown", "自定义安全文案", nil),
-			want:   "自定义安全文案",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := ErrorMessage(tc.locale, tc.err); got != tc.want {
-				t.Fatalf("ErrorMessage(%q) = %q，期望 %q", tc.locale, got, tc.want)
-			}
-		})
 	}
 }
 
@@ -217,7 +171,7 @@ func TestMiddlewareAndContext(t *testing.T) {
 			var got string
 			next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				got = LocaleFromContext(r.Context())
-				if msg := T(got, apperr.MessageKeyForbidden); msg == "" {
+				if msg := T(got, "common.app_name"); msg == "" {
 					t.Error("翻译结果不能为空")
 				}
 			})

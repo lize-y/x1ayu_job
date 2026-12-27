@@ -26,6 +26,45 @@ const DefaultDingTalkTimeout = 5 * time.Second
 // redactedText 为告警文本脱敏后的统一占位符。
 const redactedText = "[REDACTED]"
 
+// 公共告警事件类型常量，供调度领域与告警领域共享，避免两者相互 import。
+const (
+	// AlertEventDead 表示执行记录进入 DEAD 终态。
+	AlertEventDead = "DEAD"
+	// AlertEventLeaseExpired 表示租约过期被回收。
+	AlertEventLeaseExpired = "LEASE_EXPIRED"
+)
+
+// 接入点级告警模式常量，与 migrations/00003_init_alert_settings.sql 的 CHECK 约束一致。
+const (
+	// AlertModeGlobal 跟随全局钉钉告警配置。
+	AlertModeGlobal = "GLOBAL"
+	// AlertModeCustom 使用接入点专属钉钉机器人配置。
+	AlertModeCustom = "CUSTOM"
+	// AlertModeDisabled 关闭该接入点的异步告警。
+	AlertModeDisabled = "DISABLED"
+)
+
+// defaultDingTalkHTTPClient 为包级共享的钉钉告警 HTTP 客户端，避免每次构造发送器都新建连接池。
+var defaultDingTalkHTTPClient = &http.Client{
+	// 禁止跟随重定向，避免 Webhook 中的访问令牌被转发到非预期地址。
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// AlertEvent 表示需要在状态流转事务内原子入队的公共告警事件模型。
+// 由 internal/domain/scheduler 产出，internal/domain/alert 消费，经 platform/notify 解耦两个领域包。
+type AlertEvent struct {
+	TraceID      string
+	EventType    string
+	ProjectID    string
+	JobKey       string
+	RunID        string
+	Attempt      int
+	ErrorMessage string
+	OccurredAt   time.Time
+}
+
 // Alert 表示一条标准化的任务异常告警模型。
 type Alert struct {
 	Title      string
@@ -85,13 +124,8 @@ func NewDingTalkNotifier(webhookURL, secret string, timeout time.Duration) (*Din
 		webhookURL: trimmedURL,
 		secret:     strings.TrimSpace(secret),
 		timeout:    timeout,
-		client: &http.Client{
-			// 禁止跟随重定向，避免 Webhook 中的访问令牌被转发到非预期地址。
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-		now: time.Now,
+		client:     defaultDingTalkHTTPClient,
+		now:        time.Now,
 	}, nil
 }
 

@@ -51,23 +51,29 @@ type MenuAPI interface {
 	ListTree(ctx context.Context) ([]auth.Menu, error)
 }
 
-// SchedulerAPI 为管理台处理器依赖的最小调度存储接口。
-type SchedulerAPI interface {
+// EndpointAPI 为管理台处理器依赖的最小接入点管理接口。
+type EndpointAPI interface {
 	CreateEndpoint(ctx context.Context, p scheduler.CreateEndpointParams) (scheduler.ProjectEndpoint, error)
 	ListEndpoints(ctx context.Context) ([]scheduler.ProjectEndpoint, error)
 	ToggleEndpointStatus(ctx context.Context, projectID string) (scheduler.ProjectEndpoint, error)
 	RotateEndpointKey(ctx context.Context, projectID, newKeyID, newSecret string) (scheduler.ProjectEndpoint, error)
 	ClearEndpointSecondaryKey(ctx context.Context, projectID string) (scheduler.ProjectEndpoint, error)
+}
+
+// JobAPI 为管理台处理器依赖的最小任务定义管理接口。
+type JobAPI interface {
 	CreateJobDefinition(ctx context.Context, p scheduler.CreateJobDefinitionParams) (scheduler.JobDefinition, error)
 	UpdateJobDefinition(ctx context.Context, p scheduler.UpdateJobDefinitionParams) (scheduler.JobDefinition, error)
 	ListJobDefinitions(ctx context.Context) ([]scheduler.JobDefinition, error)
 	ToggleJobDefinitionStatus(ctx context.Context, projectID, jobKey string) (scheduler.JobDefinition, error)
+}
+
+// RunAPI 为管理台处理器依赖的最小执行记录查询与重放接口。
+type RunAPI interface {
 	CreateManualRun(ctx context.Context, p scheduler.CreateManualRunParams) (scheduler.JobRun, error)
 	ListJobRuns(ctx context.Context, filter scheduler.JobRunFilter) ([]scheduler.JobRun, error)
 	GetJobRunByRunID(ctx context.Context, runID string) (scheduler.JobRun, error)
 	ListAttemptsByRunID(ctx context.Context, runID string) ([]scheduler.AttemptRecord, error)
-	ApplyCallback(ctx context.Context, p scheduler.CallbackParams) (scheduler.CallbackResult, error)
-	ExtendAcceptedLease(ctx context.Context, p scheduler.ExtendLeaseParams) (scheduler.ExtendLeaseResult, error)
 	ReplayDeadRun(ctx context.Context, runID string) (scheduler.JobRun, error)
 	ReplayDeadRunsBatch(ctx context.Context, runIDs []string) (scheduler.BatchReplayResult, error)
 }
@@ -149,27 +155,31 @@ type EndpointTabView struct {
 	JobCount  int
 }
 
-// Handler 聚合管理台路由处理器依赖。
+// Handler 聚合管理台路由处理器依赖，调度侧按接入点、任务定义与执行记录三域拆分接口。
 type Handler struct {
 	auth       AuthAPI
 	users      UserAPI
 	roles      RoleAPI
 	menus      MenuAPI
-	scheduler  SchedulerAPI
+	endpoints  EndpointAPI
+	jobs       JobAPI
+	runs       RunAPI
 	audit      AuditAPI
 	auditQuery AuditQueryAPI
 	alerts     AlertAPI
 	renderer   *Renderer
 }
 
-// NewHandler 创建管理台处理器。
-func NewHandler(authSvc AuthAPI, userSvc UserAPI, roleSvc RoleAPI, menuSvc MenuAPI, schedulerSvc SchedulerAPI, auditSvc AuditAPI, renderer *Renderer) *Handler {
+// NewHandler 创建管理台处理器，调度侧三个小接口按域分别注入。
+func NewHandler(authSvc AuthAPI, userSvc UserAPI, roleSvc RoleAPI, menuSvc MenuAPI, endpointSvc EndpointAPI, jobSvc JobAPI, runSvc RunAPI, auditSvc AuditAPI, renderer *Renderer) *Handler {
 	handler := &Handler{
 		auth:      authSvc,
 		users:     userSvc,
 		roles:     roleSvc,
 		menus:     menuSvc,
-		scheduler: schedulerSvc,
+		endpoints: endpointSvc,
+		jobs:      jobSvc,
+		runs:      runSvc,
 		audit:     auditSvc,
 		renderer:  renderer,
 	}
@@ -200,22 +210,22 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /healthz", h.handleHealthz)
 	mux.HandleFunc("GET /login", h.handleLoginPage)
 	mux.HandleFunc("POST /login", h.handleLoginSubmit)
-	mux.Handle("POST /logout", auth.RequireSession(h.auth)(auth.CSRF(http.HandlerFunc(h.handleLogout))))
-	mux.Handle("GET /{$}", auth.RequireSession(h.auth)(http.HandlerFunc(h.handleDashboard)))
+	mux.Handle("POST /logout", requireSession(h.auth)(csrfMiddleware(http.HandlerFunc(h.handleLogout))))
+	mux.Handle("GET /{$}", requireSession(h.auth)(http.HandlerFunc(h.handleDashboard)))
 
 	readGuard := func(permCode string, next http.HandlerFunc) http.Handler {
-		return auth.RequirePermission(h.auth, h.auth, permCode)(next)
+		return requirePermission(h.auth, h.auth, permCode)(next)
 	}
 	readAnyGuard := func(permCodes []string, next http.HandlerFunc) http.Handler {
 		checker := anyPermissionChecker{inner: h.auth, codes: permCodes}
-		return auth.RequirePermission(h.auth, checker, strings.Join(permCodes, " | "))(next)
+		return requirePermission(h.auth, checker, strings.Join(permCodes, " | "))(next)
 	}
 	writeAnyGuard := func(permCodes []string, next http.HandlerFunc) http.Handler {
 		checker := anyPermissionChecker{inner: h.auth, codes: permCodes}
-		return auth.RequirePermission(h.auth, checker, strings.Join(permCodes, " | "))(auth.CSRF(next))
+		return requirePermission(h.auth, checker, strings.Join(permCodes, " | "))(csrfMiddleware(next))
 	}
 	writeGuard := func(permCode string, next http.HandlerFunc) http.Handler {
-		return auth.RequirePermission(h.auth, h.auth, permCode)(auth.CSRF(next))
+		return requirePermission(h.auth, h.auth, permCode)(csrfMiddleware(next))
 	}
 
 	mux.Handle("GET /users", readGuard(perm.UserRead, h.handleListUsers))
@@ -272,11 +282,6 @@ func (h *Handler) Routes() http.Handler {
 	mux.Handle("GET /api/v1/alerts", readGuard(perm.AlertRead, h.handleGetAlerts))
 	mux.Handle("POST /api/v1/alerts", writeGuard(perm.AlertWrite, h.handleUpdateAlerts))
 	mux.Handle("POST /api/v1/alerts/test", writeGuard(perm.AlertWrite, h.handleTestAlert))
-
-	// 异步回调入口面向下游业务网关，独立通过 Callback Token 鉴权，不经过管理台 Session 与 CSRF 中间件。
-	mux.HandleFunc("POST /api/v1/callbacks/runs/{run_id}", h.handleRunCallback)
-	// 异步任务心跳续租入口，与回调入口共用 X-Project-ID + X-Callback-Token 鉴权，不经过 Session 与 CSRF。
-	mux.HandleFunc("POST /api/v1/callbacks/runs/{run_id}/heartbeat", h.handleRunHeartbeat)
 
 	// 审计与告警：审计列表走 action 精确匹配 + 关键词模糊查询；告警页面兼容 alert:* 与 system:manage 权限。
 	mux.Handle("GET /audit", readGuard(perm.AuditRead, h.handleListAudit))
@@ -439,10 +444,10 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) loadDashboardData(r *http.Request) (DashboardStats, []JobRunView, error) {
 	var stats DashboardStats
 	recent := make([]JobRunView, 0)
-	if h.scheduler == nil {
+	if h.endpoints == nil || h.jobs == nil || h.runs == nil {
 		return stats, recent, nil
 	}
-	endpoints, err := h.scheduler.ListEndpoints(r.Context())
+	endpoints, err := h.endpoints.ListEndpoints(r.Context())
 	if err != nil {
 		return stats, nil, fmt.Errorf("admin: 查询接入点统计失败: %w", err)
 	}
@@ -452,7 +457,7 @@ func (h *Handler) loadDashboardData(r *http.Request) (DashboardStats, []JobRunVi
 			stats.EndpointActive++
 		}
 	}
-	defs, err := h.scheduler.ListJobDefinitions(r.Context())
+	defs, err := h.jobs.ListJobDefinitions(r.Context())
 	if err != nil {
 		return stats, nil, fmt.Errorf("admin: 查询任务定义统计失败: %w", err)
 	}
@@ -462,7 +467,7 @@ func (h *Handler) loadDashboardData(r *http.Request) (DashboardStats, []JobRunVi
 			stats.JobEnabled++
 		}
 	}
-	runs, err := h.scheduler.ListJobRuns(r.Context(), scheduler.JobRunFilter{Limit: 200})
+	runs, err := h.runs.ListJobRuns(r.Context(), scheduler.JobRunFilter{Limit: 200})
 	if err != nil {
 		return stats, nil, fmt.Errorf("admin: 查询执行记录统计失败: %w", err)
 	}

@@ -1,4 +1,4 @@
-package queue
+package alert
 
 import (
 	"bytes"
@@ -12,30 +12,29 @@ import (
 
 	"github.com/riverqueue/river"
 
-	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 	"github.com/lize-y/x1ayu_job/internal/platform/notify"
 )
 
 type fakeSettingsProvider struct {
-	settings AlertSettings
+	settings Settings
 	err      error
 }
 
-func (f *fakeSettingsProvider) Get(_ context.Context) (AlertSettings, error) {
+func (f *fakeSettingsProvider) Get(_ context.Context) (Settings, error) {
 	if f.err != nil {
-		return AlertSettings{}, f.err
+		return Settings{}, f.err
 	}
 	return f.settings, nil
 }
 
 type fakeEndpointResolver struct {
-	endpoint AlertEndpoint
+	endpoint Endpoint
 	err      error
 }
 
-func (f *fakeEndpointResolver) ResolveAlertEndpoint(_ context.Context, _ string) (AlertEndpoint, error) {
+func (f *fakeEndpointResolver) ResolveAlertEndpoint(_ context.Context, _ string) (Endpoint, error) {
 	if f.err != nil {
-		return AlertEndpoint{}, f.err
+		return Endpoint{}, f.err
 	}
 	return f.endpoint, nil
 }
@@ -60,7 +59,7 @@ func (f *fakeNotifier) Send(_ context.Context, alert notify.Alert) error {
 func TestAlertJobArgs(t *testing.T) {
 	t.Parallel()
 
-	args := AlertJobArgs{
+	args := JobArgs{
 		TraceID:      "trace-1",
 		EventType:    EventTypeDead,
 		ProjectID:    "order-center",
@@ -78,7 +77,7 @@ func TestAlertJobArgs(t *testing.T) {
 	}
 	raw, err := json.Marshal(args)
 	if err != nil {
-		t.Fatalf("序列化 AlertJobArgs 失败: %v", err)
+		t.Fatalf("序列化 JobArgs 失败: %v", err)
 	}
 	for _, key := range []string{
 		`"trace_id":"trace-1"`,
@@ -100,14 +99,14 @@ func TestEnqueuerValidation(t *testing.T) {
 	t.Parallel()
 
 	var nilEnqueuer *Enqueuer
-	if _, err := nilEnqueuer.InsertTx(context.Background(), nil, AlertJobArgs{}, nil); err == nil {
+	if _, err := nilEnqueuer.InsertTx(context.Background(), nil, JobArgs{}, nil); err == nil {
 		t.Fatal("nil Enqueuer 应返回错误")
 	}
 	enqueuer := NewEnqueuer(nil)
-	if _, err := enqueuer.InsertTx(context.Background(), nil, AlertJobArgs{}, nil); err == nil {
+	if _, err := enqueuer.InsertTx(context.Background(), nil, JobArgs{}, nil); err == nil {
 		t.Fatal("未初始化 River 客户端应返回错误")
 	}
-	if err := enqueuer.EnqueueAlertTx(context.Background(), nil, scheduler.AlertEvent{}); err == nil {
+	if err := enqueuer.EnqueueAlertTx(context.Background(), nil, notify.AlertEvent{}); err == nil {
 		t.Fatal("空事件类型应返回错误")
 	}
 }
@@ -117,7 +116,7 @@ func TestMaskAlertSettingsDoesNotLeakSecrets(t *testing.T) {
 
 	const token = "TOP_SECRET_ACCESS_TOKEN"
 	const secret = "SEC_TOP_SECRET_SIGN_KEY"
-	settings := AlertSettings{
+	settings := Settings{
 		ID:                      1,
 		Enabled:                 true,
 		WebhookURL:              "https://oapi.dingtalk.com/robot/send?access_token=" + token,
@@ -159,8 +158,8 @@ func TestAlertWorkerRoutingAndSwitches(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		endpoint    AlertEndpoint
-		settings    AlertSettings
+		endpoint    Endpoint
+		settings    Settings
 		eventType   string
 		wantSends   int
 		wantWebhook string
@@ -169,23 +168,23 @@ func TestAlertWorkerRoutingAndSwitches(t *testing.T) {
 	}{
 		{
 			name: "DISABLED 跳过",
-			endpoint: AlertEndpoint{
+			endpoint: Endpoint{
 				ProjectID:       "p1",
-				AlertMode:       scheduler.AlertModeDisabled,
+				AlertMode:       notify.AlertModeDisabled,
 				AlertWebhookURL: customWebhook,
 			},
-			settings:  AlertSettings{Enabled: true, WebhookURL: globalWebhook},
+			settings:  Settings{Enabled: true, WebhookURL: globalWebhook},
 			eventType: EventTypeDead,
 		},
 		{
 			name: "CUSTOM 使用接入点专属机器人",
-			endpoint: AlertEndpoint{
+			endpoint: Endpoint{
 				ProjectID:       "p1",
-				AlertMode:       scheduler.AlertModeCustom,
+				AlertMode:       notify.AlertModeCustom,
 				AlertWebhookURL: customWebhook,
 				AlertSecret:     customSecret,
 			},
-			settings:    AlertSettings{Enabled: true, WebhookURL: globalWebhook},
+			settings:    Settings{Enabled: true, WebhookURL: globalWebhook},
 			eventType:   EventTypeDead,
 			wantSends:   1,
 			wantWebhook: customWebhook,
@@ -193,20 +192,20 @@ func TestAlertWorkerRoutingAndSwitches(t *testing.T) {
 		},
 		{
 			name: "CUSTOM 未配置 Webhook 跳过且不回退全局",
-			endpoint: AlertEndpoint{
+			endpoint: Endpoint{
 				ProjectID: "p1",
-				AlertMode: scheduler.AlertModeCustom,
+				AlertMode: notify.AlertModeCustom,
 			},
-			settings:  AlertSettings{Enabled: true, WebhookURL: globalWebhook},
+			settings:  Settings{Enabled: true, WebhookURL: globalWebhook},
 			eventType: EventTypeDead,
 		},
 		{
 			name: "GLOBAL 使用全局配置发送 DEAD",
-			endpoint: AlertEndpoint{
+			endpoint: Endpoint{
 				ProjectID: "p1",
-				AlertMode: scheduler.AlertModeGlobal,
+				AlertMode: notify.AlertModeGlobal,
 			},
-			settings: AlertSettings{
+			settings: Settings{
 				Enabled:              true,
 				WebhookURL:           globalWebhook,
 				Secret:               globalSecret,
@@ -220,11 +219,11 @@ func TestAlertWorkerRoutingAndSwitches(t *testing.T) {
 		},
 		{
 			name: "GLOBAL 未开启 DEAD 开关跳过",
-			endpoint: AlertEndpoint{
+			endpoint: Endpoint{
 				ProjectID: "p1",
-				AlertMode: scheduler.AlertModeGlobal,
+				AlertMode: notify.AlertModeGlobal,
 			},
-			settings: AlertSettings{
+			settings: Settings{
 				Enabled:              true,
 				WebhookURL:           globalWebhook,
 				Secret:               globalSecret,
@@ -235,11 +234,11 @@ func TestAlertWorkerRoutingAndSwitches(t *testing.T) {
 		},
 		{
 			name: "GLOBAL 未开启 LEASE_EXPIRED 开关跳过",
-			endpoint: AlertEndpoint{
+			endpoint: Endpoint{
 				ProjectID: "p1",
-				AlertMode: scheduler.AlertModeGlobal,
+				AlertMode: notify.AlertModeGlobal,
 			},
-			settings: AlertSettings{
+			settings: Settings{
 				Enabled:              true,
 				WebhookURL:           globalWebhook,
 				Secret:               globalSecret,
@@ -250,11 +249,11 @@ func TestAlertWorkerRoutingAndSwitches(t *testing.T) {
 		},
 		{
 			name: "GLOBAL 发送 LEASE_EXPIRED",
-			endpoint: AlertEndpoint{
+			endpoint: Endpoint{
 				ProjectID: "p1",
-				AlertMode: scheduler.AlertModeGlobal,
+				AlertMode: notify.AlertModeGlobal,
 			},
-			settings: AlertSettings{
+			settings: Settings{
 				Enabled:              true,
 				WebhookURL:           globalWebhook,
 				Secret:               globalSecret,
@@ -268,11 +267,11 @@ func TestAlertWorkerRoutingAndSwitches(t *testing.T) {
 		},
 		{
 			name: "GLOBAL 总开关关闭跳过",
-			endpoint: AlertEndpoint{
+			endpoint: Endpoint{
 				ProjectID: "p1",
-				AlertMode: scheduler.AlertModeGlobal,
+				AlertMode: notify.AlertModeGlobal,
 			},
-			settings: AlertSettings{
+			settings: Settings{
 				Enabled:              false,
 				WebhookURL:           globalWebhook,
 				Secret:               globalSecret,
@@ -283,11 +282,11 @@ func TestAlertWorkerRoutingAndSwitches(t *testing.T) {
 		},
 		{
 			name: "GLOBAL 未配置 Webhook 安全降级",
-			endpoint: AlertEndpoint{
+			endpoint: Endpoint{
 				ProjectID: "p1",
-				AlertMode: scheduler.AlertModeGlobal,
+				AlertMode: notify.AlertModeGlobal,
 			},
-			settings: AlertSettings{
+			settings: Settings{
 				Enabled:              true,
 				NotifyOnDead:         true,
 				NotifyOnLeaseExpired: true,
@@ -296,12 +295,12 @@ func TestAlertWorkerRoutingAndSwitches(t *testing.T) {
 		},
 		{
 			name: "未知事件类型跳过",
-			endpoint: AlertEndpoint{
+			endpoint: Endpoint{
 				ProjectID:       "p1",
-				AlertMode:       scheduler.AlertModeCustom,
+				AlertMode:       notify.AlertModeCustom,
 				AlertWebhookURL: customWebhook,
 			},
-			settings:  AlertSettings{Enabled: true, WebhookURL: globalWebhook},
+			settings:  Settings{Enabled: true, WebhookURL: globalWebhook},
 			eventType: "UNKNOWN",
 		},
 	}
@@ -314,7 +313,7 @@ func TestAlertWorkerRoutingAndSwitches(t *testing.T) {
 			var gotWebhook, gotSecret string
 			var logBuf bytes.Buffer
 			logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
-			worker, err := NewAlertWorker(AlertWorkerConfig{
+			worker, err := NewAlertWorker(WorkerConfig{
 				Settings:  &fakeSettingsProvider{settings: tt.settings},
 				Endpoints: &fakeEndpointResolver{endpoint: tt.endpoint},
 				NotifierFactory: func(webhookURL, secret string, _ time.Duration) (notify.Notifier, error) {
@@ -330,7 +329,7 @@ func TestAlertWorkerRoutingAndSwitches(t *testing.T) {
 				t.Fatalf("NewAlertWorker 返回错误: %v", err)
 			}
 			occurredAt := time.Date(2026, 12, 27, 2, 3, 4, 0, time.UTC)
-			job := &river.Job[AlertJobArgs]{Args: AlertJobArgs{
+			job := &river.Job[JobArgs]{Args: JobArgs{
 				TraceID:      "trace-worker-1",
 				EventType:    tt.eventType,
 				ProjectID:    "p1",
@@ -377,16 +376,16 @@ func TestAlertWorkerLogsAssociationFieldsWithoutSecrets(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 	var sent []sentAlert
-	worker, err := NewAlertWorker(AlertWorkerConfig{
-		Settings: &fakeSettingsProvider{settings: AlertSettings{
+	worker, err := NewAlertWorker(WorkerConfig{
+		Settings: &fakeSettingsProvider{settings: Settings{
 			Enabled:      true,
 			WebhookURL:   "https://oapi.dingtalk.com/robot/send?access_token=LOG_SECRET_TOKEN",
 			Secret:       "SEC_LOG_SECRET",
 			NotifyOnDead: true,
 		}},
-		Endpoints: &fakeEndpointResolver{endpoint: AlertEndpoint{
+		Endpoints: &fakeEndpointResolver{endpoint: Endpoint{
 			ProjectID: "order-center",
-			AlertMode: scheduler.AlertModeGlobal,
+			AlertMode: notify.AlertModeGlobal,
 		}},
 		NotifierFactory: func(_, _ string, _ time.Duration) (notify.Notifier, error) {
 			return &fakeNotifier{alerts: &sent, err: errors.New("send failed")}, nil
@@ -396,7 +395,7 @@ func TestAlertWorkerLogsAssociationFieldsWithoutSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAlertWorker 返回错误: %v", err)
 	}
-	job := &river.Job[AlertJobArgs]{Args: AlertJobArgs{
+	job := &river.Job[JobArgs]{Args: JobArgs{
 		TraceID:      "trace-log-1",
 		EventType:    EventTypeDead,
 		ProjectID:    "order-center",
@@ -428,21 +427,21 @@ func TestAlertWorkerLogsAssociationFieldsWithoutSecrets(t *testing.T) {
 func TestAlertWorkerResolveErrors(t *testing.T) {
 	t.Parallel()
 
-	worker, err := NewAlertWorker(AlertWorkerConfig{
-		Settings:  &fakeSettingsProvider{settings: AlertSettings{Enabled: true}},
+	worker, err := NewAlertWorker(WorkerConfig{
+		Settings:  &fakeSettingsProvider{settings: Settings{Enabled: true}},
 		Endpoints: &fakeEndpointResolver{err: errors.New("db down")},
 	})
 	if err != nil {
 		t.Fatalf("NewAlertWorker 返回错误: %v", err)
 	}
-	job := &river.Job[AlertJobArgs]{Args: AlertJobArgs{EventType: EventTypeDead, ProjectID: "p1"}}
+	job := &river.Job[JobArgs]{Args: JobArgs{EventType: EventTypeDead, ProjectID: "p1"}}
 	if workErr := worker.Work(context.Background(), job); workErr == nil {
 		t.Fatal("查询接入点失败应返回错误触发重试")
 	}
 
-	worker2, err := NewAlertWorker(AlertWorkerConfig{
+	worker2, err := NewAlertWorker(WorkerConfig{
 		Settings:  &fakeSettingsProvider{err: errors.New("settings down")},
-		Endpoints: &fakeEndpointResolver{endpoint: AlertEndpoint{ProjectID: "p1", AlertMode: scheduler.AlertModeGlobal}},
+		Endpoints: &fakeEndpointResolver{endpoint: Endpoint{ProjectID: "p1", AlertMode: notify.AlertModeGlobal}},
 	})
 	if err != nil {
 		t.Fatalf("NewAlertWorker 返回错误: %v", err)

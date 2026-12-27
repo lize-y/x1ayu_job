@@ -37,7 +37,56 @@ linters:
     - unconvert
     - unparam
     - whitespace
+    # 架构依赖边界门禁（cmd -> transport -> domain -> platform 单向依赖）
+    - depguard
   settings:
+    depguard:
+      rules:
+        # pkg/* 面向外部复用，仅允许标准库与 pkg/contract，禁止第三方依赖与 internal/*
+        pkg-stdlib-only:
+          list-mode: strict
+          files:
+            - "**/pkg/**"
+          allow:
+            - $gostd
+            - "github.com/lize-y/x1ayu_job/pkg/contract"
+          deny:
+            - pkg: "github.com/lize-y/x1ayu_job/internal"
+              desc: "pkg/* 严禁依赖 internal/*"
+        # internal/platform/* 禁止反向依赖 domain 与 transport
+        platform-no-upward:
+          list-mode: lax
+          files:
+            - "**/internal/platform/**"
+          deny:
+            - pkg: "github.com/lize-y/x1ayu_job/internal/domain"
+              desc: "internal/platform 严禁反向依赖 internal/domain"
+            - pkg: "github.com/lize-y/x1ayu_job/internal/transport"
+              desc: "internal/platform 严禁反向依赖 internal/transport"
+        # internal/domain/* 禁止依赖 transport
+        domain-no-transport:
+          list-mode: lax
+          files:
+            - "**/internal/domain/**"
+          deny:
+            - pkg: "github.com/lize-y/x1ayu_job/internal/transport"
+              desc: "internal/domain 严禁依赖 internal/transport"
+        # internal/domain/auth 零 net/http 依赖，HTTP 适配统一放 transport
+        auth-no-net-http:
+          list-mode: lax
+          files:
+            - "**/internal/domain/auth/**"
+          deny:
+            - pkg: "net/http"
+              desc: "internal/domain/auth 严禁依赖 net/http，HTTP 适配应下沉到 internal/transport"
+        # internal/domain/alert 禁止反向依赖 internal/domain/scheduler
+        alert-no-scheduler:
+          list-mode: lax
+          files:
+            - "**/internal/domain/alert/**"
+          deny:
+            - pkg: "github.com/lize-y/x1ayu_job/internal/domain/scheduler"
+              desc: "internal/domain/alert 严禁依赖 internal/domain/scheduler"
     govet:
       enable-all: true
       disable:

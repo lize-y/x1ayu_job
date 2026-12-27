@@ -8,13 +8,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lize-y/x1ayu_job/internal/domain/queue"
+	"github.com/lize-y/x1ayu_job/internal/domain/alert"
 )
 
 // AlertAPI 为管理台告警配置处理器依赖的最小领域接口。
 type AlertAPI interface {
-	Get(ctx context.Context) (queue.AlertSettings, error)
-	Update(ctx context.Context, input queue.UpdateAlertSettingsParams) (queue.AlertSettings, error)
+	Get(ctx context.Context) (alert.Settings, error)
+	Update(ctx context.Context, input alert.UpdateAlertSettingsParams) (alert.Settings, error)
 	SendTestAlert(ctx context.Context) error
 }
 
@@ -34,7 +34,7 @@ func (h *Handler) SetAlertAPI(alerts AlertAPI) {
 const maxAlertBodyBytes = 64 * 1024
 
 type alertSettingsInput struct {
-	params                queue.UpdateAlertSettingsParams
+	params                alert.UpdateAlertSettingsParams
 	enabledSet            bool
 	notifyDeadSet         bool
 	notifyLeaseExpiredSet bool
@@ -50,14 +50,14 @@ func (h *Handler) handleGetAlerts(w http.ResponseWriter, r *http.Request) {
 	settings, err := h.alerts.Get(r.Context())
 	if err != nil {
 		h.logError(r.Context(), "读取全局告警配置失败", err)
-		if errors.Is(err, queue.ErrAlertSettingsNotFound) {
+		if errors.Is(err, alert.ErrAlertSettingsNotFound) {
 			writeJSONError(w, http.StatusNotFound, "ALERT_SETTINGS_NOT_FOUND", "全局告警配置不存在")
 			return
 		}
 		writeJSONError(w, http.StatusInternalServerError, "ALERT_OPERATION_FAILED", "服务内部错误，请稍后重试")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": queue.MaskAlertSettings(settings)})
+	writeJSON(w, http.StatusOK, map[string]any{"data": alert.MaskAlertSettings(settings)})
 }
 
 func (h *Handler) handleUpdateAlerts(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +100,7 @@ func (h *Handler) handleUpdateAlerts(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "ALERT_OPERATION_FAILED", "告警配置保存失败，请稍后重试")
 		return
 	}
-	view := queue.MaskAlertSettings(settings)
+	view := alert.MaskAlertSettings(settings)
 	if auditErr := h.recordAudit(r.Context(), r, "alert.update", "alert_settings", "1", map[string]any{
 		"enabled":                    view.Enabled,
 		"webhook_configured":         view.WebhookConfigured,
@@ -128,9 +128,9 @@ func (h *Handler) handleTestAlert(w http.ResponseWriter, r *http.Request) {
 	if err := h.alerts.SendTestAlert(r.Context()); err != nil {
 		h.logError(r.Context(), "发送测试告警失败", err)
 		switch {
-		case errors.Is(err, queue.ErrWebhookNotConfigured):
+		case errors.Is(err, alert.ErrWebhookNotConfigured):
 			writeJSONError(w, http.StatusBadRequest, "ALERT_WEBHOOK_NOT_CONFIGURED", "请先配置钉钉 Webhook 后再发送测试告警")
-		case errors.Is(err, queue.ErrAlertSettingsNotFound):
+		case errors.Is(err, alert.ErrAlertSettingsNotFound):
 			writeJSONError(w, http.StatusNotFound, "ALERT_SETTINGS_NOT_FOUND", "全局告警配置不存在")
 		default:
 			writeJSONError(w, http.StatusInternalServerError, "ALERT_TEST_FAILED", "发送测试告警失败，请检查钉钉 Webhook 配置")
@@ -208,7 +208,7 @@ func decodeAlertSettingsInput(r *http.Request) (alertSettingsInput, error) {
 		return alertSettingsInput{}, err
 	}
 	return alertSettingsInput{
-		params: queue.UpdateAlertSettingsParams{
+		params: alert.UpdateAlertSettingsParams{
 			Enabled:                 enabled,
 			WebhookURL:              strings.TrimSpace(r.PostFormValue("webhook_url")),
 			Secret:                  r.PostFormValue("secret"),

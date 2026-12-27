@@ -1,4 +1,4 @@
-package queue
+package alert
 
 import (
 	"context"
@@ -12,12 +12,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 	"github.com/lize-y/x1ayu_job/internal/platform/notify"
 )
 
-// AlertEndpoint 表示接入点级告警路由所需的配置子集。
-type AlertEndpoint struct {
+// Endpoint 表示接入点级告警路由所需的配置子集。
+type Endpoint struct {
 	ProjectID       string
 	AlertMode       string
 	AlertWebhookURL string
@@ -26,17 +25,17 @@ type AlertEndpoint struct {
 
 // EndpointResolver 按项目标识解析接入点告警配置。
 type EndpointResolver interface {
-	ResolveAlertEndpoint(ctx context.Context, projectID string) (AlertEndpoint, error)
+	ResolveAlertEndpoint(ctx context.Context, projectID string) (Endpoint, error)
 }
 
 // SettingsProvider 读取全局告警配置原始记录。
 type SettingsProvider interface {
-	Get(ctx context.Context) (AlertSettings, error)
+	Get(ctx context.Context) (Settings, error)
 }
 
-// AlertWorkerConfig 表示 River 告警 Worker 的构造配置。
-type AlertWorkerConfig struct {
-	// Settings 为全局告警配置读取器，通常传入 *AlertStore。
+// WorkerConfig 表示 River 告警 Worker 的构造配置。
+type WorkerConfig struct {
+	// Settings 为全局告警配置读取器，通常传入 *Store。
 	Settings SettingsProvider
 	// Endpoints 为可选接入点解析器；为空时必须提供 Pool。
 	Endpoints EndpointResolver
@@ -52,9 +51,9 @@ type AlertWorkerConfig struct {
 	Timeout time.Duration
 }
 
-// AlertWorker 消费 River scheduler.alert 任务，按接入点告警模式路由并发送钉钉告警。
-type AlertWorker struct {
-	river.WorkerDefaults[AlertJobArgs]
+// Worker 消费 River scheduler.alert 任务，按接入点告警模式路由并发送钉钉告警。
+type Worker struct {
+	river.WorkerDefaults[JobArgs]
 
 	settings        SettingsProvider
 	endpoints       EndpointResolver
@@ -65,14 +64,14 @@ type AlertWorker struct {
 }
 
 // NewAlertWorker 校验配置并创建钉钉告警 Worker。
-func NewAlertWorker(cfg AlertWorkerConfig) (*AlertWorker, error) {
+func NewAlertWorker(cfg WorkerConfig) (*Worker, error) {
 	if cfg.Settings == nil {
-		return nil, errors.New("queue: 告警 Worker 缺少全局配置读取器")
+		return nil, errors.New("alert: 告警 Worker 缺少全局配置读取器")
 	}
 	resolver := cfg.Endpoints
 	if resolver == nil {
 		if cfg.Pool == nil {
-			return nil, errors.New("queue: 告警 Worker 缺少接入点解析器或数据库连接池")
+			return nil, errors.New("alert: 告警 Worker 缺少接入点解析器或数据库连接池")
 		}
 		resolver = &poolEndpointResolver{pool: cfg.Pool}
 	}
@@ -92,7 +91,7 @@ func NewAlertWorker(cfg AlertWorkerConfig) (*AlertWorker, error) {
 	if appEnv == "" {
 		appEnv = "dev"
 	}
-	return &AlertWorker{
+	return &Worker{
 		settings:        cfg.Settings,
 		endpoints:       resolver,
 		notifierFactory: factory,
@@ -106,15 +105,15 @@ type poolEndpointResolver struct {
 	pool *pgxpool.Pool
 }
 
-func (r *poolEndpointResolver) ResolveAlertEndpoint(ctx context.Context, projectID string) (AlertEndpoint, error) {
-	var endpoint AlertEndpoint
+func (r *poolEndpointResolver) ResolveAlertEndpoint(ctx context.Context, projectID string) (Endpoint, error) {
+	var endpoint Endpoint
 	err := r.pool.QueryRow(ctx, `
 SELECT project_id, alert_mode, alert_webhook_url, alert_secret
 FROM project_endpoints
 WHERE project_id = $1
 `, projectID).Scan(&endpoint.ProjectID, &endpoint.AlertMode, &endpoint.AlertWebhookURL, &endpoint.AlertSecret)
 	if err != nil {
-		return AlertEndpoint{}, err
+		return Endpoint{}, err
 	}
 	return endpoint, nil
 }
@@ -123,12 +122,12 @@ WHERE project_id = $1
 //
 // 解析顺序为：接入点 alert_mode -> CUSTOM 使用接入点专属机器人，GLOBAL 使用全局配置，
 // DISABLED 直接跳过；全局模式下进一步校验事件开关。日志与错误信息绝不输出 Webhook 或 Secret。
-func (w *AlertWorker) Work(ctx context.Context, job *river.Job[AlertJobArgs]) error {
+func (w *Worker) Work(ctx context.Context, job *river.Job[JobArgs]) error {
 	if w == nil {
-		return errors.New("queue: 告警 Worker 未初始化")
+		return errors.New("alert: 告警 Worker 未初始化")
 	}
 	if job == nil {
-		return errors.New("queue: 告警任务为空")
+		return errors.New("alert: 告警任务为空")
 	}
 	args := job.Args
 	log := w.logger.With(
@@ -153,14 +152,14 @@ func (w *AlertWorker) Work(ctx context.Context, job *river.Job[AlertJobArgs]) er
 			log.WarnContext(ctx, "告警事件对应接入点不存在，跳过发送")
 			return nil
 		}
-		return fmt.Errorf("queue: 解析接入点告警配置失败: %w", err)
+		return fmt.Errorf("alert: 解析接入点告警配置失败: %w", err)
 	}
 
 	mode := strings.ToUpper(strings.TrimSpace(endpoint.AlertMode))
 	if mode == "" {
-		mode = scheduler.AlertModeGlobal
+		mode = notify.AlertModeGlobal
 	}
-	if mode == scheduler.AlertModeDisabled {
+	if mode == notify.AlertModeDisabled {
 		log.DebugContext(ctx, "接入点已关闭告警，跳过发送")
 		return nil
 	}
@@ -170,17 +169,17 @@ func (w *AlertWorker) Work(ctx context.Context, job *river.Job[AlertJobArgs]) er
 		secret     string
 	)
 	switch mode {
-	case scheduler.AlertModeCustom:
+	case notify.AlertModeCustom:
 		webhookURL = strings.TrimSpace(endpoint.AlertWebhookURL)
 		secret = endpoint.AlertSecret
 		if webhookURL == "" {
 			log.WarnContext(ctx, "接入点自定义告警未配置 Webhook，跳过发送")
 			return nil
 		}
-	case scheduler.AlertModeGlobal:
+	case notify.AlertModeGlobal:
 		settings, settingsErr := w.settings.Get(ctx)
 		if settingsErr != nil {
-			return fmt.Errorf("queue: 读取全局告警配置失败: %w", settingsErr)
+			return fmt.Errorf("alert: 读取全局告警配置失败: %w", settingsErr)
 		}
 		if !settings.Enabled {
 			log.DebugContext(ctx, "全局告警已关闭，跳过发送")
@@ -211,7 +210,7 @@ func (w *AlertWorker) Work(ctx context.Context, job *river.Job[AlertJobArgs]) er
 
 	notifier, err := w.notifierFactory(webhookURL, secret, w.timeout)
 	if err != nil {
-		return errors.New("queue: 初始化钉钉告警发送器失败")
+		return errors.New("alert: 初始化钉钉告警发送器失败")
 	}
 
 	title := "任务进入死信（DEAD）"
@@ -238,7 +237,7 @@ func (w *AlertWorker) Work(ctx context.Context, job *river.Job[AlertJobArgs]) er
 	}
 	if err := notifier.Send(ctx, alert); err != nil {
 		log.WarnContext(ctx, "发送钉钉告警失败", slog.String("error", err.Error()))
-		return fmt.Errorf("queue: 发送钉钉告警失败: %w", err)
+		return fmt.Errorf("alert: 发送钉钉告警失败: %w", err)
 	}
 	log.InfoContext(ctx, "钉钉告警发送成功")
 	return nil

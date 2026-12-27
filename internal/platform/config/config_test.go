@@ -23,6 +23,7 @@ func TestFromEnv(t *testing.T) {
 	t.Setenv("SCHEDULER_RECLAIM_INTERVAL", "")
 	t.Setenv("SCHEDULER_RECLAIM_BATCH_SIZE", "")
 	t.Setenv("SCHEDULER_CONCURRENCY", "")
+	t.Setenv("SCHEDULER_DISPATCH_LEASE_TTL", "")
 	t.Setenv("SCHEDULER_CALLBACK_BASE_URL", "")
 	t.Setenv("APP_ENV", "")
 	t.Setenv("DEFAULT_LANG", "")
@@ -60,6 +61,9 @@ func TestFromEnv(t *testing.T) {
 		t.Fatalf("调度器租约回收默认参数异常: interval=%v batch=%d",
 			cfg.SchedulerReclaimInterval, cfg.SchedulerReclaimBatchSize)
 	}
+	if cfg.SchedulerDispatchLeaseTTL != 60*time.Second {
+		t.Fatalf("SchedulerDispatchLeaseTTL = %v，期望 60s", cfg.SchedulerDispatchLeaseTTL)
+	}
 	if cfg.SchedulerCallbackBaseURL != "" {
 		t.Fatalf("SchedulerCallbackBaseURL = %q，期望为空", cfg.SchedulerCallbackBaseURL)
 	}
@@ -89,6 +93,7 @@ func TestFromEnvCustomValues(t *testing.T) {
 	t.Setenv("SCHEDULER_RECLAIM_INTERVAL", "2s")
 	t.Setenv("SCHEDULER_RECLAIM_BATCH_SIZE", "15")
 	t.Setenv("SCHEDULER_CONCURRENCY", "12")
+	t.Setenv("SCHEDULER_DISPATCH_LEASE_TTL", "90s")
 	t.Setenv("SCHEDULER_CALLBACK_BASE_URL", "http://127.0.0.1:8080/api/v1/callbacks/runs")
 	t.Setenv("APP_ENV", "PROD")
 	t.Setenv("DEFAULT_LANG", "en-us")
@@ -126,6 +131,9 @@ func TestFromEnvCustomValues(t *testing.T) {
 		t.Fatalf("调度器租约回收参数解析异常: interval=%v batch=%d",
 			cfg.SchedulerReclaimInterval, cfg.SchedulerReclaimBatchSize)
 	}
+	if cfg.SchedulerDispatchLeaseTTL != 90*time.Second {
+		t.Fatalf("SchedulerDispatchLeaseTTL = %v，期望 90s", cfg.SchedulerDispatchLeaseTTL)
+	}
 	if cfg.SchedulerCallbackBaseURL != "http://127.0.0.1:8080/api/v1/callbacks/runs" {
 		t.Fatalf("SchedulerCallbackBaseURL = %q", cfg.SchedulerCallbackBaseURL)
 	}
@@ -162,6 +170,8 @@ func TestFromEnvErrors(t *testing.T) {
 		{name: "SCHEDULER_RECLAIM_INTERVAL 非正数", key: "SCHEDULER_RECLAIM_INTERVAL", value: "0s", setDB: true},
 		{name: "SCHEDULER_RECLAIM_BATCH_SIZE 非正数", key: "SCHEDULER_RECLAIM_BATCH_SIZE", value: "0", setDB: true},
 		{name: "SCHEDULER_CONCURRENCY 非正数", key: "SCHEDULER_CONCURRENCY", value: "-1", setDB: true},
+		{name: "SCHEDULER_DISPATCH_LEASE_TTL 非法", key: "SCHEDULER_DISPATCH_LEASE_TTL", value: "abc", setDB: true},
+		{name: "SCHEDULER_DISPATCH_LEASE_TTL 非正数", key: "SCHEDULER_DISPATCH_LEASE_TTL", value: "0s", setDB: true},
 		{name: "DEFAULT_LANG 非法", key: "DEFAULT_LANG", value: "fr-FR", setDB: true},
 		{name: "DINGTALK_TIMEOUT 非法", key: "DINGTALK_TIMEOUT", value: "abc", setDB: true},
 		{name: "DINGTALK_TIMEOUT 非正数", key: "DINGTALK_TIMEOUT", value: "0s", setDB: true},

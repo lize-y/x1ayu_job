@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lize-y/x1ayu_job/internal/domain/queue"
+	"github.com/lize-y/x1ayu_job/internal/domain/alert"
 	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 )
 
@@ -127,7 +127,7 @@ func TestAcceptedExpirePolicyDeadDirectlyDeadAndLateCallbackIdempotent(t *testin
 	}
 
 	eventType, traceID, jobKey, attempt := queryAlertJob(t, fixture.pool, run.RunID)
-	if eventType != queue.EventTypeDead || traceID != run.TraceID || jobKey != "accepted-policy-dead" || attempt != run.Attempt {
+	if eventType != alert.EventTypeDead || traceID != run.TraceID || jobKey != "accepted-policy-dead" || attempt != run.Attempt {
 		t.Fatalf("River 告警事件参数异常: event=%s trace=%s job=%s attempt=%d", eventType, traceID, jobKey, attempt)
 	}
 
@@ -209,13 +209,13 @@ func TestAcceptedExpirePolicyRetryAndDispatchingReclaim(t *testing.T) {
 		}
 	}
 
-	if eventType, _, _, _ := queryAlertJob(t, fixture.pool, retryRun.RunID); eventType != queue.EventTypeLeaseExpired {
+	if eventType, _, _, _ := queryAlertJob(t, fixture.pool, retryRun.RunID); eventType != alert.EventTypeLeaseExpired {
 		t.Fatalf("RETRY 策略退回 RETRY_WAIT 的事件类型 = %q，期望 LEASE_EXPIRED", eventType)
 	}
-	if eventType, _, _, _ := queryAlertJob(t, fixture.pool, retryDeadRun.RunID); eventType != queue.EventTypeDead {
+	if eventType, _, _, _ := queryAlertJob(t, fixture.pool, retryDeadRun.RunID); eventType != alert.EventTypeDead {
 		t.Fatalf("RETRY 策略超限进入 DEAD 的事件类型 = %q，期望 DEAD", eventType)
 	}
-	if eventType, _, _, _ := queryAlertJob(t, fixture.pool, dispRun.RunID); eventType != queue.EventTypeLeaseExpired {
+	if eventType, _, _, _ := queryAlertJob(t, fixture.pool, dispRun.RunID); eventType != alert.EventTypeLeaseExpired {
 		t.Fatalf("DISPATCHING 过期退回 RETRY_WAIT 的事件类型 = %q，期望 LEASE_EXPIRED", eventType)
 	}
 }

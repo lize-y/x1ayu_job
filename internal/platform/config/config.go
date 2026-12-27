@@ -57,6 +57,8 @@ type Config struct {
 	SchedulerReclaimBatchSize int
 	// SchedulerConcurrency 为并发下发任务的有界并发池大小。
 	SchedulerConcurrency int
+	// SchedulerDispatchLeaseTTL 为抢占任务时写入 DISPATCHING 阶段的默认投递租约时长。
+	SchedulerDispatchLeaseTTL time.Duration
 	// SchedulerCallbackBaseURL 为异步任务回调入口前缀，为空时不支持异步回调。
 	SchedulerCallbackBaseURL string
 	// AppEnv 为运行环境标识，例如 dev、staging、prod。
@@ -88,6 +90,7 @@ func FromEnv() (Config, error) {
 		SchedulerReclaimInterval:  5 * time.Second,
 		SchedulerReclaimBatchSize: 20,
 		SchedulerConcurrency:      8,
+		SchedulerDispatchLeaseTTL: 60 * time.Second,
 		AppEnv:                    envOrDefault("APP_ENV", "dev"),
 		DefaultLang:               envOrDefault("DEFAULT_LANG", "zh-CN"),
 		DingTalkTimeout:           5 * time.Second,
@@ -193,6 +196,14 @@ func FromEnv() (Config, error) {
 			return Config{}, err
 		}
 		cfg.SchedulerReclaimBatchSize = size
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("SCHEDULER_DISPATCH_LEASE_TTL")); raw != "" {
+		ttl, err := parsePositiveDuration("SCHEDULER_DISPATCH_LEASE_TTL", raw)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.SchedulerDispatchLeaseTTL = ttl
 	}
 
 	cfg.SchedulerCallbackBaseURL = strings.TrimSpace(os.Getenv("SCHEDULER_CALLBACK_BASE_URL"))

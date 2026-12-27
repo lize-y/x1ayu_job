@@ -1,4 +1,4 @@
-package auth
+package httpadmin
 
 import (
 	"context"
@@ -9,14 +9,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lize-y/x1ayu_job/internal/domain/auth"
 )
 
 func TestRequirePermission(t *testing.T) {
 	t.Parallel()
 
 	now := time.Now()
-	validSession := Session{
-		User:      SessionUser{ID: 7, Username: "admin", DisplayName: "管理员", Status: StatusActive},
+	validSession := auth.Session{
+		User:      auth.SessionUser{ID: 7, Username: "admin", DisplayName: "管理员", Status: auth.StatusActive},
 		CSRFToken: "csrf-token",
 		ExpiresAt: now.Add(time.Hour),
 	}
@@ -38,7 +40,7 @@ func TestRequirePermission(t *testing.T) {
 	}{
 		{
 			name:            "未登录 API 返回 401 JSON",
-			authErr:         ErrUnauthorized,
+			authErr:         auth.ErrUnauthorized,
 			method:          http.MethodGet,
 			path:            "/api/v1/users",
 			wantStatus:      http.StatusUnauthorized,
@@ -48,7 +50,7 @@ func TestRequirePermission(t *testing.T) {
 		},
 		{
 			name:         "未登录页面请求重定向登录页",
-			authErr:      ErrUnauthorized,
+			authErr:      auth.ErrUnauthorized,
 			method:       http.MethodGet,
 			path:         "/users",
 			wantStatus:   http.StatusFound,
@@ -56,7 +58,7 @@ func TestRequirePermission(t *testing.T) {
 		},
 		{
 			name:           "未登录 htmx 请求返回 401 并设置 HX-Redirect",
-			authErr:        ErrUnauthorized,
+			authErr:        auth.ErrUnauthorized,
 			method:         http.MethodGet,
 			path:           "/users",
 			headers:        map[string]string{"HX-Request": "true"},
@@ -108,12 +110,12 @@ func TestRequirePermission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			authn := &fakeAuthenticator{session: validSession, err: tc.authErr}
+			authn := &fakeAuthAPI{session: validSession, authErr: tc.authErr}
 			checker := &fakePermissionChecker{allowed: tc.allowed}
 			called := false
 			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				called = true
-				session, ok := SessionFromContext(r.Context())
+				session, ok := auth.SessionFromContext(r.Context())
 				if !ok || session.User.ID != validSession.User.ID {
 					t.Errorf("处理器未获取到会话上下文")
 				}
@@ -122,7 +124,7 @@ func TestRequirePermission(t *testing.T) {
 				}
 			})
 
-			handler := RequirePermission(authn, checker, "user:write")(next)
+			handler := requirePermission(authn, checker, "user:write")(next)
 			req := httptest.NewRequestWithContext(context.Background(), tc.method, tc.path, http.NoBody)
 			for k, v := range tc.headers {
 				req.Header.Set(k, v)
@@ -167,9 +169,9 @@ func TestRequirePermission(t *testing.T) {
 func TestRequirePermissionPermissionCheckErrorReturns500(t *testing.T) {
 	t.Parallel()
 
-	authn := &fakeAuthenticator{session: Session{User: SessionUser{ID: 1, Status: StatusActive}}}
+	authn := &fakeAuthAPI{session: auth.Session{User: auth.SessionUser{ID: 1, Status: auth.StatusActive}}}
 	checker := &fakePermissionChecker{err: errors.New("数据库不可用")}
-	handler := RequirePermission(authn, checker, "user:read")(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+	handler := requirePermission(authn, checker, "user:read")(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 		t.Fatal("权限查询异常时不应进入处理器")
 	}))
 
@@ -188,12 +190,12 @@ func TestRequirePermissionPermissionCheckErrorReturns500(t *testing.T) {
 func TestCSRFMiddleware(t *testing.T) {
 	t.Parallel()
 
-	session := Session{
-		User:      SessionUser{ID: 1, Username: "admin", Status: StatusActive},
+	session := auth.Session{
+		User:      auth.SessionUser{ID: 1, Username: "admin", Status: auth.StatusActive},
 		CSRFToken: "csrf-ok",
 		ExpiresAt: time.Now().Add(time.Hour),
 	}
-	authn := &fakeAuthenticator{session: session}
+	authn := &fakeAuthAPI{session: session}
 
 	newRequest := func(method, path, body, contentType string, headers map[string]string) *http.Request {
 		var reader *strings.Reader
@@ -325,9 +327,9 @@ func TestCSRFMiddleware(t *testing.T) {
 
 			var handler http.Handler
 			if tc.useSession {
-				handler = RequireSession(authn)(CSRF(next))
+				handler = requireSession(authn)(csrfMiddleware(next))
 			} else {
-				handler = CSRF(next)
+				handler = csrfMiddleware(next)
 			}
 
 			req := newRequest(tc.method, tc.path, tc.body, tc.contentType, tc.headers)
@@ -350,4 +352,20 @@ func TestCSRFMiddleware(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fakePermissionChecker 为中间件单测提供可控的权限校验结果与入参记录。
+type fakePermissionChecker struct {
+	allowed     bool
+	err         error
+	called      bool
+	gotUserID   int64
+	gotPermCode string
+}
+
+func (f *fakePermissionChecker) HasPermission(_ context.Context, userID int64, permCode string) (bool, error) {
+	f.called = true
+	f.gotUserID = userID
+	f.gotPermCode = permCode
+	return f.allowed, f.err
 }

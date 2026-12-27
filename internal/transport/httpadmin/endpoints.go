@@ -85,13 +85,13 @@ func (h *Handler) handleCreateEndpoint(w http.ResponseWriter, r *http.Request) {
 		h.respondEndpointsError(w, r, http.StatusBadRequest, "接入点参数不合法，请检查后重试")
 		return
 	}
-	if h.scheduler == nil {
+	if h.endpoints == nil {
 		h.logError(r.Context(), "创建接入点失败", fmt.Errorf("未配置调度存储"))
 		h.respondEndpointsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
 		return
 	}
 
-	endpoint, err := h.scheduler.CreateEndpoint(r.Context(), input)
+	endpoint, err := h.endpoints.CreateEndpoint(r.Context(), input)
 	if err != nil {
 		h.logError(r.Context(), "创建接入点失败", err)
 		status, message := errorMessageFor(err)
@@ -137,13 +137,13 @@ func (h *Handler) handleToggleEndpoint(w http.ResponseWriter, r *http.Request) {
 		h.respondEndpointsError(w, r, http.StatusBadRequest, "项目标识不合法")
 		return
 	}
-	if h.scheduler == nil {
+	if h.endpoints == nil {
 		h.logError(r.Context(), "切换接入点状态失败", fmt.Errorf("未配置调度存储"))
 		h.respondEndpointsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
 		return
 	}
 
-	endpoint, err := h.scheduler.ToggleEndpointStatus(r.Context(), projectID)
+	endpoint, err := h.endpoints.ToggleEndpointStatus(r.Context(), projectID)
 	if err != nil {
 		h.logError(r.Context(), "切换接入点状态失败", err)
 		status, message := errorMessageFor(err)
@@ -187,13 +187,13 @@ func (h *Handler) handleRotateEndpointKey(w http.ResponseWriter, r *http.Request
 		h.respondEndpointsError(w, r, http.StatusBadRequest, "轮换密钥参数不合法，请检查后重试")
 		return
 	}
-	if h.scheduler == nil {
+	if h.endpoints == nil {
 		h.logError(r.Context(), "轮换接入点密钥失败", fmt.Errorf("未配置调度存储"))
 		h.respondEndpointsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
 		return
 	}
 
-	endpoint, err := h.scheduler.RotateEndpointKey(r.Context(), projectID, newKeyID, newSecret)
+	endpoint, err := h.endpoints.RotateEndpointKey(r.Context(), projectID, newKeyID, newSecret)
 	if err != nil {
 		h.logError(r.Context(), "轮换接入点密钥失败", err)
 		status, message := errorMessageFor(err)
@@ -233,13 +233,13 @@ func (h *Handler) handleClearEndpointSecondaryKey(w http.ResponseWriter, r *http
 		h.respondEndpointsError(w, r, http.StatusBadRequest, "项目标识不合法")
 		return
 	}
-	if h.scheduler == nil {
+	if h.endpoints == nil {
 		h.logError(r.Context(), "清理接入点备密钥失败", fmt.Errorf("未配置调度存储"))
 		h.respondEndpointsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
 		return
 	}
 
-	endpoint, err := h.scheduler.ClearEndpointSecondaryKey(r.Context(), projectID)
+	endpoint, err := h.endpoints.ClearEndpointSecondaryKey(r.Context(), projectID)
 	if err != nil {
 		h.logError(r.Context(), "清理接入点备密钥失败", err)
 		status, message := errorMessageFor(err)
@@ -302,14 +302,14 @@ func (h *Handler) loadEndpointsPage(r *http.Request, message, errorMessage strin
 	base.Message = message
 	base.Error = errorMessage
 
-	if h.scheduler == nil {
+	if h.endpoints == nil || h.jobs == nil {
 		return EndpointsPage{}, fmt.Errorf("admin: 未配置调度存储")
 	}
-	endpoints, err := h.scheduler.ListEndpoints(r.Context())
+	endpoints, err := h.endpoints.ListEndpoints(r.Context())
 	if err != nil {
 		return EndpointsPage{}, fmt.Errorf("admin: 查询接入点列表失败: %w", err)
 	}
-	defs, err := h.scheduler.ListJobDefinitions(r.Context())
+	defs, err := h.jobs.ListJobDefinitions(r.Context())
 	if err != nil {
 		return EndpointsPage{}, fmt.Errorf("admin: 查询任务定义统计失败: %w", err)
 	}

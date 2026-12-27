@@ -1,4 +1,4 @@
-package queue
+package alert
 
 import (
 	"context"
@@ -14,14 +14,15 @@ import (
 
 	"github.com/lize-y/x1ayu_job/internal/platform/db"
 	"github.com/lize-y/x1ayu_job/internal/platform/notify"
+	platformqueue "github.com/lize-y/x1ayu_job/internal/platform/queue"
 	"github.com/lize-y/x1ayu_job/migrations"
 )
 
-func newQueueIntegrationPool(t *testing.T) *pgxpool.Pool {
+func newAlertIntegrationPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
 	if dsn == "" {
-		t.Skip("未设置 TEST_DATABASE_URL，跳过告警队列 PostgreSQL 集成测试")
+		t.Skip("未设置 TEST_DATABASE_URL，跳过告警领域 PostgreSQL 集成测试")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -33,15 +34,15 @@ func newQueueIntegrationPool(t *testing.T) *pgxpool.Pool {
 	if err := db.Migrate(ctx, pool, migrations.FS); err != nil {
 		t.Fatalf("执行迁移失败: %v", err)
 	}
-	if err := RunMigrations(ctx, pool); err != nil {
+	if err := platformqueue.RunMigrations(ctx, pool); err != nil {
 		t.Fatalf("执行 River 迁移失败: %v", err)
 	}
 	return pool
 }
 
 func TestAlertStoreIntegrationUpdatePreservesSecrets(t *testing.T) {
-	pool := newQueueIntegrationPool(t)
-	store, err := NewAlertStoreWithConfig(AlertStoreConfig{
+	pool := newAlertIntegrationPool(t)
+	store, err := NewAlertStoreWithConfig(StoreConfig{
 		Pool:    pool,
 		Timeout: time.Second,
 		AppEnv:  "test",

@@ -5,12 +5,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestWithSessionAndContext(t *testing.T) {
+	t.Parallel()
+
+	var nilCtx context.Context
+	if _, ok := SessionFromContext(nilCtx); ok {
+		t.Fatal("nil context 不应返回会话")
+	}
+	if _, ok := SessionFromContext(context.Background()); ok {
+		t.Fatal("空 context 不应返回会话")
+	}
+
+	want := Session{
+		User:      SessionUser{ID: 7, Username: "admin", Status: StatusActive},
+		CSRFToken: "csrf-token",
+	}
+	got, ok := SessionFromContext(WithSession(context.Background(), want))
+	if !ok || got.User.ID != want.User.ID || got.CSRFToken != want.CSRFToken {
+		t.Fatalf("SessionFromContext() = (%+v, %v)，期望 %+v", got, ok, want)
+	}
+}
 
 func TestServiceLogin(t *testing.T) {
 	t.Parallel()
@@ -39,8 +58,7 @@ func TestServiceLogin(t *testing.T) {
 	svc.now = func() time.Time { return fixedNow }
 	svc.random = bytes.NewReader(bytes.Repeat([]byte{0xAB}, 64))
 
-	rec := httptest.NewRecorder()
-	session, err := svc.Login(context.Background(), rec, "alice", password)
+	session, rawToken, err := svc.Login(context.Background(), "alice", password)
 	if err != nil {
 		t.Fatalf("Login 返回错误: %v", err)
 	}
@@ -55,7 +73,7 @@ func TestServiceLogin(t *testing.T) {
 		t.Fatalf("csrf_token 应为 64 位十六进制，实际长度=%d", len(session.CSRFToken))
 	}
 	if store.createdCSRF != session.CSRFToken {
-		t.Fatal("持久化物化的 csrf_token 与会话返回不一致")
+		t.Fatal("持久化的 csrf_token 与会话返回不一致")
 	}
 	if store.createdUserID != 9 {
 		t.Fatalf("会话 user_id = %d，期望 9", store.createdUserID)
@@ -63,32 +81,14 @@ func TestServiceLogin(t *testing.T) {
 	if !store.createdExpires.Equal(fixedNow.Add(2 * time.Hour)) {
 		t.Fatalf("会话过期时间 = %v，期望 %v", store.createdExpires, fixedNow.Add(2*time.Hour))
 	}
-
-	cookies := rec.Result().Cookies()
-	if len(cookies) != 1 {
-		t.Fatalf("应设置 1 个 Cookie，实际 %d 个", len(cookies))
+	if rawToken == "" || rawToken == store.createdTokenHash {
+		t.Fatal("原始 Token 应为独立随机值，数据库仅保存其哈希")
 	}
-	cookie := cookies[0]
-	if cookie.Name != SessionCookieName {
-		t.Fatalf("Cookie 名称 = %q，期望 %q", cookie.Name, SessionCookieName)
+	if store.createdTokenHash != hashToken(rawToken) {
+		t.Fatal("数据库 token_hash 必须等于原始 Token 的 SHA-256")
 	}
-	if !cookie.HttpOnly {
-		t.Fatal("Session Cookie 必须为 HttpOnly")
-	}
-	if cookie.SameSite != http.SameSiteLaxMode {
-		t.Fatalf("SameSite = %v，期望 Lax", cookie.SameSite)
-	}
-	if !cookie.Secure {
-		t.Fatal("配置 CookieSecure 时 Cookie 必须带 Secure")
-	}
-	if cookie.Value == "" || cookie.Value == store.createdTokenHash {
-		t.Fatal("Cookie 值应为原始 Token，数据库仅保存其哈希")
-	}
-	if store.createdTokenHash != hashToken(cookie.Value) {
-		t.Fatal("数据库 token_hash 必须等于 Cookie 原始 Token 的 SHA-256")
-	}
-	if cookie.MaxAge != 7200 {
-		t.Fatalf("Cookie MaxAge = %d，期望 7200", cookie.MaxAge)
+	if svc.CookieName() != SessionCookieName || !svc.CookieSecure() || svc.CookieTTL() != 2*time.Hour {
+		t.Fatalf("Cookie 元数据异常: name=%q secure=%v ttl=%v", svc.CookieName(), svc.CookieSecure(), svc.CookieTTL())
 	}
 
 	if len(recorder.entries) != 1 {
@@ -99,7 +99,7 @@ func TestServiceLogin(t *testing.T) {
 		t.Fatalf("登录审计内容异常: %+v", entry)
 	}
 	rendered := fmt.Sprintf("%+v", entry)
-	if strings.Contains(rendered, cookie.Value) || strings.Contains(rendered, session.CSRFToken) || strings.Contains(rendered, password) {
+	if strings.Contains(rendered, rawToken) || strings.Contains(rendered, session.CSRFToken) || strings.Contains(rendered, password) {
 		t.Fatal("审计记录不得包含密码、Session Token 或 CSRF Token")
 	}
 }
@@ -154,16 +154,15 @@ func TestServiceLoginFailures(t *testing.T) {
 
 			recorder := &fakeAuditRecorder{}
 			svc := NewService(tc.store, &fakePermissionStore{}, recorder, SessionConfig{TTL: time.Hour})
-			rec := httptest.NewRecorder()
-			_, loginErr := svc.Login(context.Background(), rec, tc.username, tc.password)
+			_, rawToken, loginErr := svc.Login(context.Background(), tc.username, tc.password)
 			if !errors.Is(loginErr, ErrInvalidCredentials) {
 				t.Fatalf("错误 = %v，期望 ErrInvalidCredentials", loginErr)
 			}
+			if rawToken != "" {
+				t.Fatalf("登录失败不应返回会话令牌，实际 %q", rawToken)
+			}
 			if tc.store.createCalls != 0 {
 				t.Fatal("登录失败时不应创建会话")
-			}
-			if len(rec.Result().Cookies()) != 0 {
-				t.Fatal("登录失败时不应设置 Cookie")
 			}
 			if len(recorder.entries) != 0 {
 				t.Fatal("登录失败时不应写入登录成功审计")
@@ -182,15 +181,9 @@ func TestServiceAuthenticate(t *testing.T) {
 		ExpiresAt: fixedNow.Add(time.Minute),
 	}
 
-	reqWithCookie := func() *http.Request {
-		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", http.NoBody)
-		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "raw-session-token"})
-		return req
-	}
-
 	tests := []struct {
 		name     string
-		req      *http.Request
+		token    string
 		store    *fakeSessionStore
 		wantErr  error
 		wantUser int64
@@ -198,32 +191,32 @@ func TestServiceAuthenticate(t *testing.T) {
 	}{
 		{
 			name:     "有效会话",
-			req:      reqWithCookie(),
+			token:    "raw-session-token",
 			store:    &fakeSessionStore{getSession: valid},
 			wantUser: 3,
 			wantHash: hashToken("raw-session-token"),
 		},
 		{
 			name:    "缺少 Cookie",
-			req:     httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", http.NoBody),
+			token:   "",
 			store:   &fakeSessionStore{getSession: valid},
 			wantErr: ErrUnauthorized,
 		},
 		{
 			name:    "会话不存在",
-			req:     reqWithCookie(),
+			token:   "raw-session-token",
 			store:   &fakeSessionStore{getErr: ErrNotFound},
 			wantErr: ErrUnauthorized,
 		},
 		{
 			name:    "会话已过期",
-			req:     reqWithCookie(),
+			token:   "raw-session-token",
 			store:   &fakeSessionStore{getSession: Session{User: valid.User, CSRFToken: "csrf", ExpiresAt: fixedNow.Add(-time.Second)}},
 			wantErr: ErrUnauthorized,
 		},
 		{
 			name:    "账号已禁用",
-			req:     reqWithCookie(),
+			token:   "raw-session-token",
 			store:   &fakeSessionStore{getSession: Session{User: SessionUser{ID: 3, Username: "bob", Status: StatusDisabled}, CSRFToken: "csrf", ExpiresAt: fixedNow.Add(time.Minute)}},
 			wantErr: ErrUnauthorized,
 		},
@@ -236,7 +229,7 @@ func TestServiceAuthenticate(t *testing.T) {
 			svc := NewService(tc.store, &fakePermissionStore{}, &fakeAuditRecorder{}, SessionConfig{TTL: time.Hour})
 			svc.now = func() time.Time { return fixedNow }
 
-			session, err := svc.Authenticate(context.Background(), tc.req)
+			session, err := svc.Authenticate(context.Background(), tc.token)
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("错误 = %v，期望 %v", err, tc.wantErr)
@@ -271,21 +264,13 @@ func TestServiceLogout(t *testing.T) {
 	svc := NewService(store, &fakePermissionStore{}, recorder, SessionConfig{TTL: time.Hour})
 	svc.now = func() time.Time { return fixedNow }
 
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/logout", http.NoBody)
-	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "logout-token"})
-	rec := httptest.NewRecorder()
-
-	if err := svc.Logout(context.Background(), rec, req); err != nil {
+	if err := svc.Logout(context.Background(), "logout-token"); err != nil {
 		t.Fatalf("Logout 返回错误: %v", err)
 	}
 
 	wantHash := hashToken("logout-token")
 	if len(store.deletedHashes) != 1 || store.deletedHashes[0] != wantHash {
 		t.Fatalf("删除会话哈希 = %v，期望 [%s]", store.deletedHashes, wantHash)
-	}
-	cookies := rec.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].MaxAge != -1 || cookies[0].Value != "" {
-		t.Fatalf("应清理 Session Cookie，实际: %+v", cookies)
 	}
 	if len(recorder.entries) != 1 || recorder.entries[0].Action != "auth.logout" {
 		t.Fatalf("登出审计异常: %+v", recorder.entries)
@@ -297,10 +282,8 @@ func TestServiceLogoutWithoutCookie(t *testing.T) {
 
 	store := &fakeSessionStore{}
 	svc := NewService(store, &fakePermissionStore{}, &fakeAuditRecorder{}, SessionConfig{TTL: time.Hour})
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/logout", http.NoBody)
-	rec := httptest.NewRecorder()
 
-	if err := svc.Logout(context.Background(), rec, req); err != nil {
+	if err := svc.Logout(context.Background(), ""); err != nil {
 		t.Fatalf("无 Cookie 登出不应返回错误: %v", err)
 	}
 	if len(store.deletedHashes) != 0 {

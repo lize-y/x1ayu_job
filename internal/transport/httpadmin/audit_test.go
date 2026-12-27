@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lize-y/x1ayu_job/internal/domain/alert"
 	"github.com/lize-y/x1ayu_job/internal/domain/audit"
 	"github.com/lize-y/x1ayu_job/internal/domain/auth"
 	"github.com/lize-y/x1ayu_job/internal/domain/perm"
-	"github.com/lize-y/x1ayu_job/internal/domain/queue"
 	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 )
 
@@ -42,21 +42,21 @@ func (f *fakeAuditQueryAPI) List(_ context.Context, filter audit.Filter) ([]audi
 
 // fakeAlertsPageAPI 为告警配置页面的最小测试替身。
 type fakeAlertsPageAPI struct {
-	cfg        queue.AlertSettings
-	lastSaved  queue.UpdateAlertSettingsParams
+	cfg        alert.Settings
+	lastSaved  alert.UpdateAlertSettingsParams
 	lastSecret string
 	saveErr    error
 	testErr    error
 	testCalls  int
 }
 
-func (f *fakeAlertsPageAPI) Get(_ context.Context) (queue.AlertSettings, error) {
+func (f *fakeAlertsPageAPI) Get(_ context.Context) (alert.Settings, error) {
 	return f.cfg, nil
 }
 
-func (f *fakeAlertsPageAPI) Update(_ context.Context, params queue.UpdateAlertSettingsParams) (queue.AlertSettings, error) {
+func (f *fakeAlertsPageAPI) Update(_ context.Context, params alert.UpdateAlertSettingsParams) (alert.Settings, error) {
 	if f.saveErr != nil {
-		return queue.AlertSettings{}, f.saveErr
+		return alert.Settings{}, f.saveErr
 	}
 	f.lastSaved = params
 	f.lastSecret = params.Secret
@@ -84,7 +84,7 @@ func newAuditTestRouter(t *testing.T, authSvc *fakeAuthAPI, auditSvc *fakeAuditQ
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
-	handler := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, auditSvc, renderer)
+	handler := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, auditSvc, renderer)
 	if alertSvc != nil {
 		handler.WithAlerts(alertSvc)
 	}
@@ -268,7 +268,7 @@ func TestAlertsPageEmptyStateAndPermissions(t *testing.T) {
 
 	t.Run("alert:read 也可访问告警配置页但不能编辑", func(t *testing.T) {
 		t.Parallel()
-		alertSvc := &fakeAlertsPageAPI{cfg: queue.AlertSettings{
+		alertSvc := &fakeAlertsPageAPI{cfg: alert.Settings{
 			Enabled:                 true,
 			WebhookURL:              "https://oapi.dingtalk.com/robot/send?access_token=secret-token",
 			Secret:                  "SEC-secret-value",
@@ -523,7 +523,7 @@ func TestRefreshAndNewDialogsAcrossPages(t *testing.T) {
 	userSvc := &fakeUserAPI{users: []auth.User{{ID: 1, Username: "admin", DisplayName: "超级管理员", Status: auth.StatusActive, Roles: []auth.Role{{ID: 1, Code: "super_admin", Name: "超级管理员"}}}}}
 	roleSvc := &fakeRoleAPI{roles: []auth.Role{{ID: 1, Code: "super_admin", Name: "超级管理员", Status: auth.StatusActive, MenuIDs: []int64{1, 2}}}}
 	menuSvc := &fakeMenuAPI{menus: []auth.Menu{{ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: perm.SystemManage}}, trees: []auth.Menu{{ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: perm.SystemManage}}}
-	router := NewHandler(authSvc, userSvc, roleSvc, menuSvc, schedulerSvc, &fakeAuditAPI{}, renderer).Routes()
+	router := NewHandler(authSvc, userSvc, roleSvc, menuSvc, schedulerSvc, schedulerSvc, schedulerSvc, &fakeAuditAPI{}, renderer).Routes()
 
 	cases := []struct {
 		path  string

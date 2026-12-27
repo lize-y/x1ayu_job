@@ -174,13 +174,13 @@ func (h *Handler) handleRunDetail(w http.ResponseWriter, r *http.Request) {
 		h.respondRunsError(w, r, http.StatusNotFound, "执行记录不存在")
 		return
 	}
-	if h.scheduler == nil {
+	if h.endpoints == nil || h.jobs == nil || h.runs == nil {
 		h.logError(r.Context(), "查询执行记录明细失败", fmt.Errorf("未配置调度存储"))
 		h.respondRunsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
 		return
 	}
 
-	run, err := h.scheduler.GetJobRunByRunID(r.Context(), runID)
+	run, err := h.runs.GetJobRunByRunID(r.Context(), runID)
 	if err != nil {
 		if errors.Is(err, scheduler.ErrNotFound) {
 			h.respondRunsError(w, r, http.StatusNotFound, "执行记录不存在")
@@ -190,7 +190,7 @@ func (h *Handler) handleRunDetail(w http.ResponseWriter, r *http.Request) {
 		h.respondRunsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
 		return
 	}
-	attempts, err := h.scheduler.ListAttemptsByRunID(r.Context(), runID)
+	attempts, err := h.runs.ListAttemptsByRunID(r.Context(), runID)
 	if err != nil {
 		h.logError(r.Context(), "查询投递明细失败", err)
 		h.respondRunsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
@@ -231,14 +231,14 @@ func (h *Handler) handleReplayRun(w http.ResponseWriter, r *http.Request) {
 		h.respondRunsError(w, r, http.StatusBadRequest, "执行记录标识不合法")
 		return
 	}
-	if h.scheduler == nil {
+	if h.endpoints == nil || h.jobs == nil || h.runs == nil {
 		h.logError(r.Context(), "重放执行记录失败", fmt.Errorf("未配置调度存储"))
 		h.respondRunsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
 		return
 	}
 	origin := replayOriginFromRequest(r)
 
-	replayed, err := h.scheduler.ReplayDeadRun(r.Context(), runID)
+	replayed, err := h.runs.ReplayDeadRun(r.Context(), runID)
 	if err != nil {
 		h.logError(r.Context(), "重放执行记录失败", err)
 		status, message := errorMessageFor(err)
@@ -284,7 +284,7 @@ func (h *Handler) handleReplayRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleReplayRunsBatch(w http.ResponseWriter, r *http.Request) {
-	if h.scheduler == nil {
+	if h.endpoints == nil || h.jobs == nil || h.runs == nil {
 		h.logError(r.Context(), "批量重放执行记录失败", fmt.Errorf("未配置调度存储"))
 		h.respondRunsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
 		return
@@ -295,7 +295,7 @@ func (h *Handler) handleReplayRunsBatch(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	result, err := h.scheduler.ReplayDeadRunsBatch(r.Context(), runIDs)
+	result, err := h.runs.ReplayDeadRunsBatch(r.Context(), runIDs)
 	if err != nil {
 		h.logError(r.Context(), "批量重放执行记录失败", err)
 		status, message := errorMessageFor(err)
@@ -479,7 +479,7 @@ func (h *Handler) loadRunsPage(r *http.Request, filter scheduler.JobRunFilter, e
 		return RunsPage{}, err
 	}
 	base.Error = errorMessage
-	if h.scheduler == nil {
+	if h.endpoints == nil || h.jobs == nil || h.runs == nil {
 		return RunsPage{}, fmt.Errorf("admin: 未配置调度存储")
 	}
 	// 状态 Tab 计数基于相同 project_id/job_key 条件、忽略 status 的宽查询统计。
@@ -488,7 +488,7 @@ func (h *Handler) loadRunsPage(r *http.Request, filter scheduler.JobRunFilter, e
 		JobKey:    filter.JobKey,
 		Limit:     200,
 	}
-	allRuns, err := h.scheduler.ListJobRuns(r.Context(), countsFilter)
+	allRuns, err := h.runs.ListJobRuns(r.Context(), countsFilter)
 	if err != nil {
 		return RunsPage{}, fmt.Errorf("admin: 查询执行记录状态统计失败: %w", err)
 	}
@@ -505,7 +505,7 @@ func (h *Handler) loadRunsPage(r *http.Request, filter scheduler.JobRunFilter, e
 	}
 	counts.All = len(allRuns)
 
-	runs, err := h.scheduler.ListJobRuns(r.Context(), filter)
+	runs, err := h.runs.ListJobRuns(r.Context(), filter)
 	if err != nil {
 		return RunsPage{}, fmt.Errorf("admin: 查询执行记录列表失败: %w", err)
 	}
@@ -514,7 +514,7 @@ func (h *Handler) loadRunsPage(r *http.Request, filter scheduler.JobRunFilter, e
 		views = append(views, toJobRunView(runs[i]))
 	}
 
-	endpoints, err := h.scheduler.ListEndpoints(r.Context())
+	endpoints, err := h.endpoints.ListEndpoints(r.Context())
 	if err != nil {
 		return RunsPage{}, fmt.Errorf("admin: 查询接入点列表失败: %w", err)
 	}
@@ -539,7 +539,7 @@ func (h *Handler) loadRunsPage(r *http.Request, filter scheduler.JobRunFilter, e
 	// 选中第一条记录时加载其投递明细（job_attempts），支持行内/详情查看。
 	if len(views) > 0 {
 		selected := views[0]
-		attempts, attemptErr := h.scheduler.ListAttemptsByRunID(r.Context(), selected.RunID)
+		attempts, attemptErr := h.runs.ListAttemptsByRunID(r.Context(), selected.RunID)
 		if attemptErr != nil {
 			return RunsPage{}, fmt.Errorf("admin: 查询投递明细失败: %w", attemptErr)
 		}

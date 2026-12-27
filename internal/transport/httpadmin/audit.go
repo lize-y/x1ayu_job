@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/lize-y/x1ayu_job/internal/domain/alert"
 	"github.com/lize-y/x1ayu_job/internal/domain/audit"
 	"github.com/lize-y/x1ayu_job/internal/domain/perm"
-	"github.com/lize-y/x1ayu_job/internal/domain/queue"
 	"github.com/lize-y/x1ayu_job/internal/platform/i18n"
 )
 
@@ -174,7 +174,7 @@ func (h *Handler) processAlertsAction(w http.ResponseWriter, r *http.Request, mo
 			h.respondAlertsResult(w, r, http.StatusInternalServerError, "告警操作失败，请稍后重试")
 			return
 		}
-		saved, err := h.alerts.Update(r.Context(), queue.UpdateAlertSettingsParams{
+		saved, err := h.alerts.Update(r.Context(), alert.UpdateAlertSettingsParams{
 			Enabled:                 !current.Enabled,
 			NotifyOnDead:            current.NotifyOnDead,
 			NotifyOnLeaseExpired:    current.NotifyOnLeaseExpired,
@@ -197,7 +197,7 @@ func (h *Handler) processAlertsAction(w http.ResponseWriter, r *http.Request, mo
 		}
 		h.respondAlertsResult(w, r, http.StatusOK, strOrFallback(i18n.T(locale, "alerts.save_success"), "告警配置已保存"))
 	default:
-		saved, err := h.alerts.Update(r.Context(), queue.UpdateAlertSettingsParams{
+		saved, err := h.alerts.Update(r.Context(), alert.UpdateAlertSettingsParams{
 			Enabled:                 cfg.Enabled,
 			WebhookURL:              cfg.WebhookURL,
 			Secret:                  secret,
@@ -293,8 +293,8 @@ func (h *Handler) loadAlertsPage(r *http.Request, message, errorMessage string) 
 	return page, nil
 }
 
-func toAlertConfigView(settings queue.AlertSettings) AlertConfig {
-	masked := queue.MaskAlertSettings(settings)
+func toAlertConfigView(settings alert.Settings) AlertConfig {
+	masked := alert.MaskAlertSettings(settings)
 	webhookMasked := ""
 	if masked.WebhookConfigured {
 		webhookMasked = "https://oapi.dingtalk.com/robot/send?access_token=••••••••"

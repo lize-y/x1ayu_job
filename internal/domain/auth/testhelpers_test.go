@@ -2,35 +2,10 @@ package auth
 
 import (
 	"context"
-	"net/http"
 	"time"
 
 	"github.com/lize-y/x1ayu_job/internal/domain/audit"
 )
-
-type fakeAuthenticator struct {
-	session Session
-	err     error
-}
-
-func (f *fakeAuthenticator) Authenticate(_ context.Context, _ *http.Request) (Session, error) {
-	return f.session, f.err
-}
-
-type fakePermissionChecker struct {
-	allowed     bool
-	err         error
-	called      bool
-	gotUserID   int64
-	gotPermCode string
-}
-
-func (f *fakePermissionChecker) HasPermission(_ context.Context, userID int64, permCode string) (bool, error) {
-	f.called = true
-	f.gotUserID = userID
-	f.gotPermCode = permCode
-	return f.allowed, f.err
-}
 
 type fakeSessionStore struct {
 	creds            Credentials

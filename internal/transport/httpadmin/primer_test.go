@@ -20,7 +20,7 @@ func newPrimerTestRouter(t *testing.T, authSvc *fakeAuthAPI, schedulerSvc *fakeS
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
-	return NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, schedulerSvc, &fakeAuditAPI{}, renderer).Routes()
+	return NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, schedulerSvc, schedulerSvc, schedulerSvc, &fakeAuditAPI{}, renderer).Routes()
 }
 
 func TestPrimerLayoutShellAndThemeLang(t *testing.T) {
@@ -497,7 +497,7 @@ func TestStaticAssetsServed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
-	router := NewHandler(&fakeAuthAPI{authErr: auth.ErrUnauthorized}, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
+	router := NewHandler(&fakeAuthAPI{authErr: auth.ErrUnauthorized}, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
 
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/static/app.css", http.NoBody)
 	rec := httptest.NewRecorder()

@@ -24,42 +24,46 @@ flowchart LR
 - **可观测性**：`log/slog`（TraceID 透传）+ Prometheus 指标
 - **质量门禁**：`golangci-lint` v2 + `go vet` + `go test -race` + Git Hooks + GitHub Actions
 
-## 规划仓库结构
-
-> 以下为分阶段演进的目标目录结构，各业务目录将在对应 Phase 落地时按需创建，不预留空目录。
+## 仓库结构
 
 ```text
 x1ayu_job/
 ├── cmd/
-│   ├── worker/             # River 消费者：处理事务内入队的告警、死信补偿、下游事件
-│   └── admin-api/          # 单进程多角色入口（RUN_MODE=all|admin|scheduler）：管理台 + 调度器后台循环
+│   └── admin-api/          # 单进程多角色入口（RUN_MODE=all|admin|scheduler|worker）：管理台 + 调度器后台循环 + River Worker
 ├── pkg/
 │   ├── contract/           # 对外复用网关契约：Header 常量、DTO、状态码分类、HMAC-SHA256 签密（仅标准库）
 │   └── jobsdk/             # 对外复用 Go 执行方 SDK：入站验签中间件、200/202 响应与异步回调客户端（仅标准库）
 ├── internal/
 │   ├── transport/          # 传输接入层：调用 domain 与 platform，不反向被依赖
-│   │   └── httpadmin/      # 管理台 HTTP/htmx 路由处理器与模板渲染（package httpadmin）
+│   │   ├── httpadmin/      # 管理台 HTTP/htmx 路由处理器、Session/RBAC/CSRF 中间件与模板渲染（package httpadmin）
+│   │   └── httpcallback/   # 外部网关异步回调与心跳续租入口（X-Callback-Token 鉴权，无 Session/CSRF）
 │   ├── domain/             # 核心领域层：只依赖 platform 与 pkg
 │   │   ├── perm/           # 统一 RBAC 菜单/按钮权限码常量（与迁移脚本一致）
-│   │   ├── auth/           # 管理台登录会话、RBAC 权限管控与 CSRF 中间件
+│   │   ├── auth/           # 管理台登录会话、RBAC 权限管控（零 net/http 依赖）
 │   │   ├── scheduler/      # 状态机流转、PostgreSQL 抢占、Cron 触发、租约扫描、指数退避
-│   │   ├── audit/          # 高危操作审计日志
-│   │   └── queue/          # （规划）River 客户端封装、事务入队（InsertTx）与 Worker 定义
+│   │   │   ├── store.go         # Store 构造、事务、告警入队与通用扫描/错误映射
+│   │   │   ├── store_endpoint.go # 接入点 CRUD、启停、双 Key 轮换与清理
+│   │   │   ├── store_job.go      # 任务定义 CRUD、启停与 PlanDueJobs
+│   │   │   └── store_run.go      # 抢占、流转、回调、心跳、租约回收、死信重放与查询
+│   │   ├── alert/          # 告警领域：全局 alert_settings 读写与脱敏、AlertStore、AlertWorker、事务内入队器 Enqueuer
+│   │   └── audit/          # 高危操作审计日志
 │   └── platform/           # 基础设施层：严禁反依赖 domain 或 transport
 │       ├── config/         # 环境变量与 .env 加载
 │       ├── db/             # pgx 连接池与 goose 迁移执行
-│       ├── apperr/         # 统一应用错误模型
-│       ├── i18n/           # 多语言文案
-│       ├── notify/         # 通知发送
+│       ├── queue/          # 纯 River 基础设施：rivermigrate 迁移与通用 River Client 构造辅助
+│       ├── i18n/           # 多语言文案（i18n.go / catalog_zh.go / catalog_en.go）
+│       ├── notify/         # 通知发送（钉钉机器人）与公共告警事件模型 AlertEvent
 │       └── observability/  # 结构化日志、TraceID、Prometheus 指标
 ├── web/
 │   ├── templates/          # htmx + Go html/template 页面与局部片段
 │   └── static/             # 静态资源（CSS / htmx.min.js）
-├── migrations/             # goose 业务表迁移脚本（00001_init_rbac.sql，River 内部表由 rivermigrate 管理）
+├── design/                 # OpenPencil 设计稿（x1ayu_job_ui.fig）、Design Tokens（tokens.css）与预览图（previews/）
+├── migrations/             # goose 业务表迁移脚本（00001~00005：RBAC、调度核心、告警配置、菜单排序对齐、异步回调超时策略与心跳；River 内部表由 rivermigrate 管理）
 ├── .env.example            # 本地环境变量配置模板（复制为 .env 连接外部 PostgreSQL 16）
 ├── scripts/
 │   └── mock-gateway/       # Mock 业务网关（模拟 200/202/500/超时/重放）
 └── docs/
+    ├── architecture.md     # 架构导读与核心流程全解（分层、RUN_MODE、状态机、边角场景）
     ├── style-guide.md      # 项目 Go 工程规范（基于 GoCN Google Go 风格指南）
     ├── roadmap.md          # 分阶段演进路线图与验收标准
     └── contract.md         # 网关触发与回调契约规范
@@ -75,6 +79,7 @@ x1ayu_job/
   - [.agents/skills/x1ayu-job-htmx-admin/SKILL.md](.agents/skills/x1ayu-job-htmx-admin/SKILL.md)：htmx + Go 管理台与审计工作流
   - [.agents/skills/x1ayu-job-gateway-contract/SKILL.md](.agents/skills/x1ayu-job-gateway-contract/SKILL.md)：网关触发/回调契约与 Mock 演练工作流
 - **完整说明（`docs/`）**：
+  - [架构导读与核心流程全解](docs/architecture.md)
   - [项目工程规范与 Go 风格指南](docs/style-guide.md)
   - [分阶段计划路线图](docs/roadmap.md)
   - [HTTP 网关触发与回调契约](docs/contract.md)
@@ -86,9 +91,10 @@ x1ayu_job/
 
 | RUN_MODE | 启动内容 |
 | :--- | :--- |
-| `all`（默认） | 管理台 HTTP 服务 + 调度器后台 Runner（定时规划与抢占下发循环） |
+| `all`（默认） | 管理台 HTTP 服务 + 调度器后台 Runner（定时规划与抢占下发循环）+ River Worker（消费异步告警） |
 | `admin` | 仅启动管理台 HTTP 服务 |
 | `scheduler` | 仅启动调度器后台 Runner |
+| `worker` | 仅启动 River Worker（消费事务内入队的异步告警任务） |
 
 调度器后台参数通过环境变量配置（模板见 [.env.example](.env.example)）：
 
@@ -97,6 +103,7 @@ x1ayu_job/
 - `SCHEDULER_PLAN_BATCH_SIZE`（默认 `50`）：单次规划生成上限。
 - `SCHEDULER_CLAIM_BATCH_SIZE`（默认 `20`）：单次抢占上限。
 - `SCHEDULER_CONCURRENCY`（默认 `8`）：并发下发有界池大小。
+- `SCHEDULER_DISPATCH_LEASE_TTL`（默认 `60s`）：`DISPATCHING` 阶段默认投递租约时长，需满足 `http_timeout <= 0.5 * dispatch_lease_ttl`。
 - `SCHEDULER_RECLAIM_INTERVAL`（默认 `5s`）：两阶段租约过期回收扫描间隔。
 - `SCHEDULER_RECLAIM_BATCH_SIZE`（默认 `20`）：单次租约过期回收上限。
 - `SCHEDULER_CALLBACK_BASE_URL`（默认空）：异步任务回调入口前缀，例如 `http://127.0.0.1:8080/api/v1/callbacks/runs`。
@@ -104,15 +111,16 @@ x1ayu_job/
 本地启动示例：
 
 ```bash
-# 同时启动管理台与调度器（默认 all）
+# 同时启动管理台、调度器与 River Worker（默认 all）
 go run ./cmd/admin-api
 
 # 或拆分为不同进程角色
 RUN_MODE=admin go run ./cmd/admin-api
 RUN_MODE=scheduler go run ./cmd/admin-api
+RUN_MODE=worker go run ./cmd/admin-api
 ```
 
-管理台页面入口：`/endpoints`（接入点管理）、`/jobs`（任务定义与手动触发）、`/runs`（执行记录与投递明细）。
+管理台页面入口：`/`（概览）、`/endpoints`（接入点管理）、`/jobs`（任务定义与手动触发）、`/runs`（执行记录与投递明细）、`/users`（用户管理）、`/roles`（角色管理）、`/menus`（菜单权限）、`/alerts`（告警配置）、`/audit`（审计日志）。
 
 ## 本地门禁初始化
 

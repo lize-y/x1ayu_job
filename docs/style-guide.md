@@ -64,9 +64,10 @@
 - `cmd/*` 仅负责进程启动、配置加载、依赖注入与优雅停机，**禁止**编写核心业务逻辑。
 - `pkg/contract` 与 `pkg/jobsdk` 面向外部 Go 执行方直接复用，**仅允许依赖 Go 标准库**（`pkg/jobsdk` 可依赖 `pkg/contract`），禁止依赖数据库、第三方框架或 `internal/*` 包。
 - `internal/*` 严格遵循 `cmd -> transport -> domain -> platform` 三层单向依赖，禁止反向引用与循环依赖：
-  - `internal/transport/*`（如 `internal/transport/httpadmin`）：传输接入层，只调用 `domain` 与 `platform`；
-  - `internal/domain/*`（如 `auth`、`scheduler`、`audit`、`perm`）：核心领域层，只依赖 `platform` 与 `pkg`；
-  - `internal/platform/*`（如 `config`、`db`、`apperr`、`i18n`、`observability`、`notify`）：基础设施层，严禁依赖 `domain` 或 `transport`。
+  - `internal/transport/*`（如 `internal/transport/httpadmin`、`internal/transport/httpcallback`）：传输接入层，只调用 `domain` 与 `platform`；
+  - `internal/domain/*`（如 `auth`、`scheduler`、`alert`、`audit`、`perm`）：核心领域层，只依赖 `platform` 与 `pkg`；其中 `internal/domain/auth` 保持零 `net/http` 依赖，HTTP 会话/CSRF 适配统一放在 `internal/transport/httpadmin`；
+  - `internal/platform/*`（如 `config`、`db`、`queue`、`i18n`、`observability`、`notify`）：基础设施层，严禁依赖 `domain` 或 `transport`。`internal/domain/scheduler` 与 `internal/domain/alert` 之间通过 `platform/notify` 的公共告警事件与告警模式常量解耦，禁止相互 import。
+  - 出站客户端定位：`internal/domain/scheduler` 内的 `Dispatcher` 承担调度中心对业务网关的契约签名 HTTP 出站投递，`internal/platform/notify` 承担钉钉告警出站发送（共享包级 HTTP Client），传输层 `internal/transport/*` 仅处理入站 HTTP；上述边界由 `.golangci.yml` 中的 `depguard` 规则强制拦截。
 - 所有 RBAC 权限码必须引用 `internal/domain/perm` 中的常量，严禁在路由与业务代码中硬编码权限码字符串；跨模块协作通过明确定义的最小接口解耦。
 
 ### 2. PostgreSQL、SQL 与 River 规范

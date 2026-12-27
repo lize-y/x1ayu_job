@@ -5,6 +5,8 @@ package scheduler
 import (
 	"errors"
 	"time"
+
+	"github.com/lize-y/x1ayu_job/internal/platform/notify"
 )
 
 // job_runs 状态机枚举，与 migrations/00002_init_scheduler_tables.sql 的 CHECK 约束一致。
@@ -49,22 +51,22 @@ const (
 	HTTPMethodPut          = "PUT"
 )
 
-// 接入点级告警模式枚举，与 migrations/00003_init_alert_settings.sql 的 CHECK 约束一致。
+// 接入点级告警模式常量复用 platform/notify 的公共常量，避免调度领域与告警领域相互 import。
 const (
 	// AlertModeGlobal 跟随全局钉钉告警配置。
-	AlertModeGlobal = "GLOBAL"
+	AlertModeGlobal = notify.AlertModeGlobal
 	// AlertModeCustom 使用接入点专属钉钉机器人配置。
-	AlertModeCustom = "CUSTOM"
+	AlertModeCustom = notify.AlertModeCustom
 	// AlertModeDisabled 关闭该接入点的异步告警。
-	AlertModeDisabled = "DISABLED"
+	AlertModeDisabled = notify.AlertModeDisabled
 )
 
-// 异步告警事件类型枚举，与 River AlertJobArgs.EventType 保持一致。
+// 异步告警事件类型枚举，复用 platform/notify 的公共告警事件常量。
 const (
 	// AlertEventDead 表示执行记录进入 DEAD 终态。
-	AlertEventDead = "DEAD"
+	AlertEventDead = notify.AlertEventDead
 	// AlertEventLeaseExpired 表示租约过期被回收。
-	AlertEventLeaseExpired = "LEASE_EXPIRED"
+	AlertEventLeaseExpired = notify.AlertEventLeaseExpired
 )
 
 // 异步回调超时策略枚举，与 migrations/00005_async_lease_policy.sql 的 CHECK 约束一致。
@@ -296,18 +298,6 @@ type UpdateEndpointParams struct {
 	AlertMode       string
 	AlertWebhookURL string
 	AlertSecret     string
-}
-
-// AlertEvent 表示需要在状态流转事务内原子入队的告警事件。
-type AlertEvent struct {
-	TraceID      string
-	EventType    string
-	ProjectID    string
-	JobKey       string
-	RunID        string
-	Attempt      int
-	ErrorMessage string
-	OccurredAt   time.Time
 }
 
 // CreateJobDefinitionParams 表示创建或更新任务定义的输入参数。

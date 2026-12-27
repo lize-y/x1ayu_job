@@ -14,16 +14,17 @@ import (
 	"time"
 
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
+	"github.com/lize-y/x1ayu_job/internal/domain/alert"
 	"github.com/lize-y/x1ayu_job/internal/domain/audit"
 	"github.com/lize-y/x1ayu_job/internal/domain/auth"
-	"github.com/lize-y/x1ayu_job/internal/domain/queue"
 	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 	"github.com/lize-y/x1ayu_job/internal/platform/config"
 	"github.com/lize-y/x1ayu_job/internal/platform/db"
 	"github.com/lize-y/x1ayu_job/internal/platform/observability"
+	"github.com/lize-y/x1ayu_job/internal/platform/queue"
 	"github.com/lize-y/x1ayu_job/internal/transport/httpadmin"
+	"github.com/lize-y/x1ayu_job/internal/transport/httpcallback"
 	"github.com/lize-y/x1ayu_job/migrations"
 )
 
@@ -83,7 +84,7 @@ func run() error {
 		logger.WarnContext(ctx, "未设置 ADMIN_INIT_PASSWORD，跳过初始管理员创建")
 	}
 
-	alertStore, alertStoreErr := queue.NewAlertStoreWithConfig(queue.AlertStoreConfig{
+	alertStore, alertStoreErr := alert.NewAlertStoreWithConfig(alert.StoreConfig{
 		Pool:    pool,
 		Timeout: cfg.DingTalkTimeout,
 		AppEnv:  cfg.AppEnv,
@@ -92,7 +93,7 @@ func run() error {
 	if alertStoreErr != nil {
 		return alertStoreErr
 	}
-	alertWorker, workerErr := queue.NewAlertWorker(queue.AlertWorkerConfig{
+	alertWorker, workerErr := alert.NewAlertWorker(alert.WorkerConfig{
 		Settings: alertStore,
 		Pool:     pool,
 		Logger:   logger,
@@ -112,7 +113,7 @@ func run() error {
 	schedulerEnabled := cfg.RunMode == config.RunModeAll || cfg.RunMode == config.RunModeScheduler
 	workerEnabled := cfg.RunMode == config.RunModeAll || cfg.RunMode == config.RunModeWorker
 
-	riverConfig := &river.Config{
+	riverConfig := queue.Config{
 		Logger:          logger,
 		Workers:         workers,
 		MaxAttempts:     5,
@@ -127,12 +128,15 @@ func run() error {
 			river.QueueDefault: {MaxWorkers: maxWorkers},
 		}
 	}
-	riverClient, riverClientErr := river.NewClient(riverpgxv5.New(pool), riverConfig)
+	riverClient, riverClientErr := queue.NewClient(pool, riverConfig)
 	if riverClientErr != nil {
-		return fmt.Errorf("admin-api: 初始化 River 客户端失败: %w", riverClientErr)
+		return fmt.Errorf("admin-api: %w", riverClientErr)
 	}
 
-	schedulerStore := scheduler.NewStoreWithAlertEnqueuer(pool, queue.NewEnqueuer(riverClient))
+	schedulerStore, schedulerStoreErr := scheduler.NewStoreWithAlertEnqueuer(pool, alert.NewEnqueuer(riverClient))
+	if schedulerStoreErr != nil {
+		return schedulerStoreErr
+	}
 
 	var (
 		httpSrv    *http.Server
@@ -141,10 +145,11 @@ func run() error {
 	errCh := make(chan error, 3)
 
 	if adminEnabled {
-		authSvc := auth.NewService(authStore, authStore, auditLogger, auth.SessionConfig{
+		authService := auth.NewService(authStore, authStore, auditLogger, auth.SessionConfig{
 			TTL:          cfg.SessionTTL,
 			CookieSecure: cfg.CookieSecure,
 		})
+		authSvc := httpadmin.NewSessionAPI(authService)
 		userSvc := auth.NewUserService(authStore, auditLogger)
 		roleSvc := auth.NewRoleService(authStore, auditLogger)
 		menuSvc := auth.NewMenuService(authStore, auditLogger)
@@ -153,12 +158,17 @@ func run() error {
 		if renderErr != nil {
 			return renderErr
 		}
-		handler := httpadmin.NewHandler(authSvc, userSvc, roleSvc, menuSvc, schedulerStore, auditLogger, renderer)
+		handler := httpadmin.NewHandler(authSvc, userSvc, roleSvc, menuSvc, schedulerStore, schedulerStore, schedulerStore, auditLogger, renderer)
 		handler.SetAlerts(alertStore)
+
+		// 管理台与外部网关回调共享同一端口：回调独立路由且不经过 Session/CSRF 中间件。
+		rootMux := http.NewServeMux()
+		rootMux.Handle("/", handler.Routes())
+		rootMux.Handle("/api/v1/callbacks/runs/", httpcallback.NewHandler(schedulerStore).Routes())
 
 		httpSrv = &http.Server{
 			Addr:              cfg.HTTPAddr,
-			Handler:           observability.TraceWithLogger(logger, handler.Routes()),
+			Handler:           observability.TraceWithLogger(logger, rootMux),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       15 * time.Second,
 			WriteTimeout:      30 * time.Second,
@@ -194,6 +204,7 @@ func run() error {
 			ReclaimInterval:  cfg.SchedulerReclaimInterval,
 			ReclaimBatchSize: cfg.SchedulerReclaimBatchSize,
 			Concurrency:      cfg.SchedulerConcurrency,
+			DispatchLeaseTTL: cfg.SchedulerDispatchLeaseTTL,
 			Logger:           logger,
 		})
 		if runnerErr != nil {
@@ -219,6 +230,7 @@ func run() error {
 			slog.Duration("reclaim_interval", cfg.SchedulerReclaimInterval),
 			slog.Int("reclaim_batch_size", cfg.SchedulerReclaimBatchSize),
 			slog.Int("concurrency", cfg.SchedulerConcurrency),
+			slog.Duration("dispatch_lease_ttl", cfg.SchedulerDispatchLeaseTTL),
 		)
 	}
 

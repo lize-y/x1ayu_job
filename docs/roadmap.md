@@ -15,7 +15,7 @@
 
 ---
 
-## Phase 0：工程底座与规范（当前阶段）
+## Phase 0：工程底座与规范（已完成）
 
 **目标**：在不写业务代码前，把工程质量门禁、数据库选型（PostgreSQL 16）、编码规范与接口契约一次定死，避免中途返工。
 
@@ -78,7 +78,7 @@
    - [x] 异步回调超时与自动重试解耦（`accepted_expire_policy` 默认 `DEAD`，可选 `RETRY`）与异步任务心跳续租（`POST /api/v1/callbacks/runs/{run_id}/heartbeat` + `pkg/jobsdk` `ExtendLease`）。
 3. **River 事务型异步队列（取代自研 Outbox）**
    - [x] 集成 `riverqueue/river`（复用 `pgxpool`），在 `job_runs` 进入 `DEAD` 或关键状态变更的**同一 `pgx.Tx` 事务**内调用 `InsertTx` 原子入队（无需手写 Outbox 表和轮询 Relay）。
-   - [x] 实现 `internal/domain/queue` 与 `RUN_MODE=worker`：消费 River 异步任务，完成告警通知/死信补偿事件投递，支持 River 内置重试、唯一键防重与优雅停机。
+   - [x] 实现 `internal/platform/queue`（River 基础能力）与 `internal/domain/alert`（告警领域）及 `RUN_MODE=worker`：消费 River 异步任务，完成告警通知/死信补偿事件投递，支持 River 内置重试、唯一键防重与优雅停机。
 4. **双 Key 轮换、htmx 死信重放与审计**
    - [x] 支持 `project_endpoints` 双 Key（`active_key` + `secondary_key`）平滑轮换校验与备 Key 清理。
    - [x] 实现死信筛选、预览、单条/批量重放接口及 htmx 交互界面：新建 `job_runs`（关联 `parent_run_id`，携带 `X-Replay: true` 与原业务幂等键）并走同一幂等与限流保护。
@@ -92,7 +92,7 @@
 
 ---
 
-## Phase 3：可观测性与压测收口（约 3~4 天）——能出图、能写简历
+## Phase 3：可观测性与压测收口（约 3~4 天，当前待推进）——能出图、能写简历
 
 **目标**：建立完整可观测性，通过 3 组可控故障演练沉淀量化数据，输出可演示成果。
 
@@ -103,7 +103,7 @@
      - `x1ayu_job_runs_backlog`（待调度积压数）
      - `x1ayu_job_dispatch_duration_seconds`（投递耗时直方图 P50/P95/P99）
      - `x1ayu_job_dispatch_total{status,http_code}`（投递计数与重试率）
-     - `x1ayu_job_lease_reclaimed_total{stage}`（租约回收次数）
+     - `x1ayu_job_lease_reclaimed_total{stage,action}`（租约回收次数，按阶段与回收动作区分）
      - `x1ayu_job_river_jobs_pending`（River 异步队列积压数）
 2. **三组标准化故障演练（基于 `mock-gateway`）**
    - [ ] **演练 A（基准吞吐）**：正常 `200` 并发下发，记录 QPS、P99 延迟、零双发结果。

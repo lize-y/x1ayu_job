@@ -14,42 +14,42 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lize-y/x1ayu_job/internal/domain/alert"
 	"github.com/lize-y/x1ayu_job/internal/domain/auth"
 	"github.com/lize-y/x1ayu_job/internal/domain/perm"
-	"github.com/lize-y/x1ayu_job/internal/domain/queue"
 	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
 type fakeAlertAPI struct {
 	mu sync.Mutex
 
-	settings queue.AlertSettings
+	settings alert.Settings
 	getErr   error
 
 	updateCalls int
-	updateInput queue.UpdateAlertSettingsParams
+	updateInput alert.UpdateAlertSettingsParams
 	updateErr   error
 
 	testCalls int
 	testErr   error
 }
 
-func (f *fakeAlertAPI) Get(_ context.Context) (queue.AlertSettings, error) {
+func (f *fakeAlertAPI) Get(_ context.Context) (alert.Settings, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.getErr != nil {
-		return queue.AlertSettings{}, f.getErr
+		return alert.Settings{}, f.getErr
 	}
 	return f.settings, nil
 }
 
-func (f *fakeAlertAPI) Update(_ context.Context, input queue.UpdateAlertSettingsParams) (queue.AlertSettings, error) {
+func (f *fakeAlertAPI) Update(_ context.Context, input alert.UpdateAlertSettingsParams) (alert.Settings, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.updateCalls++
 	f.updateInput = input
 	if f.updateErr != nil {
-		return queue.AlertSettings{}, f.updateErr
+		return alert.Settings{}, f.updateErr
 	}
 	settings := f.settings
 	settings.ID = 1
@@ -82,13 +82,13 @@ func newAlertsTestRouter(t *testing.T, authSvc *fakeAuthAPI, alertSvc *fakeAlert
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
 	auditSvc := &fakeAuditAPI{}
-	handler := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, auditSvc, renderer)
+	handler := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, auditSvc, renderer)
 	handler.SetAlerts(alertSvc)
 	return observability.TraceWithLogger(slog.New(slog.NewJSONHandler(io.Discard, nil)), handler.Routes()), auditSvc
 }
 
-func alertTestSettings() queue.AlertSettings {
-	return queue.AlertSettings{
+func alertTestSettings() alert.Settings {
+	return alert.Settings{
 		ID:                      1,
 		Enabled:                 true,
 		WebhookURL:              "https://oapi.dingtalk.com/robot/send?access_token=RAW_TOKEN_SHOULD_NOT_LEAK",
@@ -138,7 +138,7 @@ func TestAlertsRoutesRBACAndUnauthorized(t *testing.T) {
 		router, _ := newAlertsTestRouter(t, authSvc, alertSvc)
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts", strings.NewReader(`{"enabled":true}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusForbidden {
@@ -158,7 +158,7 @@ func TestAlertsRoutesRBACAndUnauthorized(t *testing.T) {
 		alertSvc := &fakeAlertAPI{}
 		router, _ := newAlertsTestRouter(t, authSvc, alertSvc)
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts/test", http.NoBody)
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusForbidden {
@@ -212,7 +212,7 @@ func TestGetAlertsReturnsMaskedView(t *testing.T) {
 			t.Fatalf("NewRenderer 返回错误: %v", err)
 		}
 		passwordAuth := &fakeAuthAPI{session: testSession(), allowed: true}
-		router := NewHandler(passwordAuth, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
+		router := NewHandler(passwordAuth, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/alerts", http.NoBody)
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
@@ -258,7 +258,7 @@ func TestUpdateAlertsCSRFAndJSONForm(t *testing.T) {
 		}`
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -307,7 +307,7 @@ func TestUpdateAlertsCSRFAndJSONForm(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts",
 			strings.NewReader(`{"webhook_url":"https://oapi.dingtalk.com/robot/send?access_token=UPDATED_TOKEN"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -327,7 +327,7 @@ func TestUpdateAlertsCSRFAndJSONForm(t *testing.T) {
 		form := "enabled=1&webhook_url=&secret=&notify_on_dead=on&notify_on_lease_expired=on&notify_on_consecutive_fail=off"
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts", strings.NewReader(form))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -350,7 +350,7 @@ func TestAlertsTestEndpoint(t *testing.T) {
 		alertSvc := &fakeAlertAPI{settings: alertTestSettings()}
 		router, auditSvc := newAlertsTestRouter(t, authSvc, alertSvc)
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts/test", http.NoBody)
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -367,10 +367,10 @@ func TestAlertsTestEndpoint(t *testing.T) {
 
 	t.Run("未配置 Webhook 返回 400 且不写审计", func(t *testing.T) {
 		authSvc := &fakeAuthAPI{session: testSession(), allowed: true}
-		alertSvc := &fakeAlertAPI{testErr: queue.ErrWebhookNotConfigured}
+		alertSvc := &fakeAlertAPI{testErr: alert.ErrWebhookNotConfigured}
 		router, auditSvc := newAlertsTestRouter(t, authSvc, alertSvc)
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts/test", http.NoBody)
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
@@ -394,7 +394,7 @@ func TestAlertsTestEndpoint(t *testing.T) {
 		alertSvc := &fakeAlertAPI{testErr: errors.New("sensitive internal error")}
 		router, _ := newAlertsTestRouter(t, authSvc, alertSvc)
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts/test", http.NoBody)
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusInternalServerError {

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/lize-y/x1ayu_job/internal/domain/audit"
-	"github.com/lize-y/x1ayu_job/internal/domain/auth"
 	"github.com/lize-y/x1ayu_job/internal/domain/perm"
 	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 	"github.com/lize-y/x1ayu_job/internal/platform/observability"
@@ -346,7 +345,7 @@ func newSchedulerTestRouter(t *testing.T, authSvc *fakeAuthAPI, schedulerSvc *fa
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
 	auditSvc := &fakeAuditAPI{}
-	router := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, schedulerSvc, auditSvc, renderer).Routes()
+	router := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, schedulerSvc, schedulerSvc, schedulerSvc, auditSvc, renderer).Routes()
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	return observability.TraceWithLogger(logger, router), auditSvc
 }
@@ -396,7 +395,7 @@ func TestSchedulerRoutesPermissionDenied(t *testing.T) {
 
 			req := httptest.NewRequestWithContext(context.Background(), tc.method, tc.path, http.NoBody)
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+			req.Header.Set(HeaderCSRF, "csrf-ok")
 			if strings.HasPrefix(tc.path, "/api/") {
 				req.Header.Set("Accept", "application/json")
 			}
@@ -605,7 +604,7 @@ func TestEndpointsHandlersMaskSecretsAndRenderFragments(t *testing.T) {
 		}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/endpoints", strings.NewReader(string(payload)))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		req.Header.Set(observability.HeaderTraceID, "trace-endpoint-create")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
@@ -661,7 +660,7 @@ func TestEndpointsHandlersMaskSecretsAndRenderFragments(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/endpoints/order-center/toggle", http.NoBody)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("HX-Request", "true")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -754,7 +753,7 @@ func TestJobsHandlersCreateToggleTriggerAndAudit(t *testing.T) {
 		requestBody := `{"project_id":"order-center","job_key":"close-order","name":"关闭超时订单","target_path":"/jobs/close-order","http_method":"POST","schedule_type":"MANUAL","payload":{"batch_size":10},"max_retries":2}`
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/jobs", strings.NewReader(requestBody))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -800,7 +799,7 @@ func TestJobsHandlersCreateToggleTriggerAndAudit(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/jobs/order-center/close-order/toggle", http.NoBody)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("HX-Request", "true")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -1046,7 +1045,7 @@ func TestEndpointKeyRotationAndClearHandlers(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/endpoints/order-center/rotate-key",
 			strings.NewReader(`{"new_key_id":"k_new","new_secret":"`+newSecret+`"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		req.Header.Set(observability.HeaderTraceID, "trace-rotate-key")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
@@ -1107,7 +1106,7 @@ func TestEndpointKeyRotationAndClearHandlers(t *testing.T) {
 			strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("HX-Request", "true")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -1144,7 +1143,7 @@ func TestEndpointKeyRotationAndClearHandlers(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/endpoints/order-center/clear-secondary-key", http.NoBody)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("HX-Request", "true")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -1249,7 +1248,7 @@ func TestEndpointKeyRotationAndClearHandlers(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/endpoints/order-center/rotate-key",
 			strings.NewReader(`{"new_key_id":"","new_secret":""}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -1287,7 +1286,7 @@ func TestRunReplayHandlersAndTemplates(t *testing.T) {
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/runs/run-dead-1/replay", http.NoBody)
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		req.Header.Set(observability.HeaderTraceID, "trace-replay-single")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
@@ -1336,7 +1335,7 @@ func TestRunReplayHandlersAndTemplates(t *testing.T) {
 			strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("HX-Request", "true")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -1369,7 +1368,7 @@ func TestRunReplayHandlersAndTemplates(t *testing.T) {
 			strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("HX-Request", "true")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -1402,7 +1401,7 @@ func TestRunReplayHandlersAndTemplates(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/runs/replay-batch",
 			strings.NewReader(`{"run_ids":["run-dead-1","run-dead-2","run-skip"]}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -1446,7 +1445,7 @@ func TestRunReplayHandlersAndTemplates(t *testing.T) {
 			strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("HX-Request", "true")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -1476,7 +1475,7 @@ func TestRunReplayHandlersAndTemplates(t *testing.T) {
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/runs/run-not-dead/replay", http.NoBody)
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -1500,7 +1499,7 @@ func TestRunReplayHandlersAndTemplates(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/runs/replay-batch",
 			strings.NewReader(`{"run_ids":[]}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -1726,7 +1725,7 @@ func TestJobsAcceptedExpirePolicyFormAndAPI(t *testing.T) {
 		requestBody := `{"project_id":"order-center","job_key":"retry-order","name":"重试订单","target_path":"/jobs/retry-order","schedule_type":"MANUAL","accepted_expire_policy":"RETRY"}`
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/jobs", strings.NewReader(requestBody))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -1809,7 +1808,7 @@ func TestJobsAcceptedExpirePolicyFormAndAPI(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/jobs/order-center/close-order",
 			strings.NewReader(`{"accepted_expire_policy":"DEAD"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 

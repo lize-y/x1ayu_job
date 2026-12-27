@@ -275,7 +275,7 @@ func newTestRouter(t *testing.T, authSvc *fakeAuthAPI, userSvc *fakeUserAPI, rol
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
-	return NewHandler(authSvc, userSvc, roleSvc, menuSvc, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
+	return NewHandler(authSvc, userSvc, roleSvc, menuSvc, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
 }
 
 func TestAdminRBACRoutes(t *testing.T) {
@@ -476,7 +476,7 @@ func TestAdminWriteRoutesCSRFAndPermissions(t *testing.T) {
 		router, _, userSvc, _ := newRouter(false)
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/users", strings.NewReader("username=newuser&password=valid-pass-123"))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -499,7 +499,7 @@ func TestAdminWriteRoutesCSRFAndPermissions(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/users", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("HX-Request", "true")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -554,7 +554,7 @@ func TestAdminWriteRoutesCSRFAndPermissions(t *testing.T) {
 		body := `{"username":"apiuser","display_name":"API 用户","password":"valid-pass-123","role_ids":[3]}`
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/users", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -585,7 +585,7 @@ func TestAdminWriteRoutesCSRFAndPermissions(t *testing.T) {
 		userSvc.createErr = auth.ErrConflict
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/users", strings.NewReader("username=dup&password=valid-pass-123"))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set(auth.HeaderCSRF, "csrf-ok")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -649,7 +649,7 @@ func TestAdminCreateUserWritesAuditLog(t *testing.T) {
 	}
 	router := observability.TraceWithLogger(
 		slog.New(slog.NewJSONHandler(io.Discard, nil)),
-		NewHandler(authSvc, userSvc, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes(),
+		NewHandler(authSvc, userSvc, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes(),
 	)
 
 	form := url.Values{
@@ -711,7 +711,7 @@ func TestAdminMenuCreateHXFragment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
-	router := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, menuSvc, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
+	router := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, menuSvc, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
 
 	form := url.Values{
 		"_csrf":      {"csrf-ok"},

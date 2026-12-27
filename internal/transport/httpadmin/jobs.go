@@ -104,13 +104,13 @@ func (h *Handler) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		h.respondJobsError(w, r, http.StatusBadRequest, "任务定义参数不合法，请检查后重试")
 		return
 	}
-	if h.scheduler == nil {
+	if h.endpoints == nil || h.jobs == nil || h.runs == nil {
 		h.logError(r.Context(), "创建任务定义失败", fmt.Errorf("未配置调度存储"))
 		h.respondJobsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
 		return
 	}
 
-	def, err := h.scheduler.CreateJobDefinition(r.Context(), input)
+	def, err := h.jobs.CreateJobDefinition(r.Context(), input)
 	if err != nil {
 		h.logError(r.Context(), "创建任务定义失败", err)
 		status, message := errorMessageFor(err)
@@ -168,13 +168,13 @@ func (h *Handler) handleUpdateJob(w http.ResponseWriter, r *http.Request) {
 	}
 	input.ProjectID = projectID
 	input.JobKey = jobKey
-	if h.scheduler == nil {
+	if h.endpoints == nil || h.jobs == nil || h.runs == nil {
 		h.logError(r.Context(), "更新任务定义失败", fmt.Errorf("未配置调度存储"))
 		h.respondJobsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
 		return
 	}
 
-	def, err := h.scheduler.UpdateJobDefinition(r.Context(), input)
+	def, err := h.jobs.UpdateJobDefinition(r.Context(), input)
 	if err != nil {
 		h.logError(r.Context(), "更新任务定义失败", err)
 		status, message := errorMessageFor(err)
@@ -219,13 +219,13 @@ func (h *Handler) handleToggleJob(w http.ResponseWriter, r *http.Request) {
 		h.respondJobsError(w, r, http.StatusBadRequest, "任务标识不合法")
 		return
 	}
-	if h.scheduler == nil {
+	if h.endpoints == nil || h.jobs == nil || h.runs == nil {
 		h.logError(r.Context(), "切换任务定义状态失败", fmt.Errorf("未配置调度存储"))
 		h.respondJobsError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试")
 		return
 	}
 
-	def, err := h.scheduler.ToggleJobDefinitionStatus(r.Context(), projectID, jobKey)
+	def, err := h.jobs.ToggleJobDefinitionStatus(r.Context(), projectID, jobKey)
 	if err != nil {
 		h.logError(r.Context(), "切换任务定义状态失败", err)
 		status, message := errorMessageFor(err)
@@ -266,7 +266,7 @@ func (h *Handler) handleTriggerJob(w http.ResponseWriter, r *http.Request) {
 		h.respondJobTriggerError(w, r, http.StatusBadRequest, "任务标识不合法", projectID, jobKey)
 		return
 	}
-	if h.scheduler == nil {
+	if h.endpoints == nil || h.jobs == nil || h.runs == nil {
 		h.logError(r.Context(), "手动触发任务失败", fmt.Errorf("未配置调度存储"))
 		h.respondJobTriggerError(w, r, http.StatusInternalServerError, "服务内部错误，请稍后重试", projectID, jobKey)
 		return
@@ -281,7 +281,7 @@ func (h *Handler) handleTriggerJob(w http.ResponseWriter, r *http.Request) {
 	params.JobKey = jobKey
 	params.TraceID = observability.TraceIDFromContext(r.Context())
 
-	run, err := h.scheduler.CreateManualRun(r.Context(), params)
+	run, err := h.runs.CreateManualRun(r.Context(), params)
 	if err != nil {
 		h.logError(r.Context(), "手动触发任务失败", err)
 		status, message := errorMessageFor(err)
@@ -359,14 +359,14 @@ func (h *Handler) loadJobsPage(r *http.Request, message, errorMessage string) (J
 	base.Message = message
 	base.Error = errorMessage
 
-	if h.scheduler == nil {
+	if h.endpoints == nil || h.jobs == nil || h.runs == nil {
 		return JobsPage{}, fmt.Errorf("admin: 未配置调度存储")
 	}
-	endpoints, err := h.scheduler.ListEndpoints(r.Context())
+	endpoints, err := h.endpoints.ListEndpoints(r.Context())
 	if err != nil {
 		return JobsPage{}, fmt.Errorf("admin: 查询接入点列表失败: %w", err)
 	}
-	defs, err := h.scheduler.ListJobDefinitions(r.Context())
+	defs, err := h.jobs.ListJobDefinitions(r.Context())
 	if err != nil {
 		return JobsPage{}, fmt.Errorf("admin: 查询任务定义列表失败: %w", err)
 	}

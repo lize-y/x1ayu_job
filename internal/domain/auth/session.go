@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"time"
 
 	"github.com/lize-y/x1ayu_job/internal/domain/audit"
@@ -27,16 +26,6 @@ type SessionConfig struct {
 	CookieSecure bool
 	// CookieName 为会话 Cookie 名称，为空时使用 SessionCookieName。
 	CookieName string
-}
-
-// SessionAuthenticator 为认证中间件依赖的最小会话认证接口。
-type SessionAuthenticator interface {
-	Authenticate(ctx context.Context, r *http.Request) (Session, error)
-}
-
-// PermissionChecker 为 RBAC 中间件依赖的最小权限校验接口。
-type PermissionChecker interface {
-	HasPermission(ctx context.Context, userID int64, permCode string) (bool, error)
 }
 
 // SessionStore 为会话服务依赖的最小持久层接口。
@@ -92,36 +81,59 @@ func NewService(sessions SessionStore, permissions PermissionStore, recorder Aud
 	}
 }
 
-// Login 校验用户名密码，创建数据库会话并写入安全 Cookie。
-func (s *Service) Login(ctx context.Context, w http.ResponseWriter, username, password string) (Session, error) {
+// CookieName 返回会话 Cookie 名称，供传输层写入或清理 Cookie 时使用。
+func (s *Service) CookieName() string {
+	if s == nil || s.cookieName == "" {
+		return SessionCookieName
+	}
+	return s.cookieName
+}
+
+// CookieTTL 返回会话 Cookie 有效期，供传输层设置 MaxAge 与 Expires。
+func (s *Service) CookieTTL() time.Duration {
+	if s == nil || s.ttl <= 0 {
+		return 24 * time.Hour
+	}
+	return s.ttl
+}
+
+// CookieSecure 返回会话 Cookie 是否仅通过 HTTPS 传输。
+func (s *Service) CookieSecure() bool {
+	return s != nil && s.cookieSecure
+}
+
+// Login 校验用户名密码并创建数据库会话，返回会话信息与原始 Cookie 令牌。
+//
+// HTTP Cookie 写入由传输层负责，使领域层不感知 net/http。
+func (s *Service) Login(ctx context.Context, username, password string) (Session, string, error) {
 	if username == "" || password == "" {
-		return Session{}, ErrInvalidCredentials
+		return Session{}, "", ErrInvalidCredentials
 	}
 
 	creds, err := s.sessions.CredentialsByUsername(ctx, username)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return Session{}, ErrInvalidCredentials
+			return Session{}, "", ErrInvalidCredentials
 		}
-		return Session{}, err
+		return Session{}, "", err
 	}
 	if creds.Status != StatusActive || !VerifyPassword(creds.PasswordHash, password) {
-		return Session{}, ErrInvalidCredentials
+		return Session{}, "", ErrInvalidCredentials
 	}
 
 	rawToken, err := s.randomSecret(32)
 	if err != nil {
-		return Session{}, fmt.Errorf("auth: 生成会话令牌失败: %w", err)
+		return Session{}, "", fmt.Errorf("auth: 生成会话令牌失败: %w", err)
 	}
 	csrfToken, err := s.randomHex(32)
 	if err != nil {
-		return Session{}, fmt.Errorf("auth: 生成 CSRF 令牌失败: %w", err)
+		return Session{}, "", fmt.Errorf("auth: 生成 CSRF 令牌失败: %w", err)
 	}
 
 	tokenHash := hashToken(rawToken)
 	expiresAt := s.now().Add(s.ttl)
 	if err := s.sessions.CreateSession(ctx, creds.UserID, tokenHash, csrfToken, expiresAt); err != nil {
-		return Session{}, err
+		return Session{}, "", err
 	}
 
 	session := Session{
@@ -145,36 +157,22 @@ func (s *Service) Login(ctx context.Context, w http.ResponseWriter, username, pa
 			TraceID:       observability.TraceIDFromContext(ctx),
 		}); err != nil {
 			if delErr := s.sessions.DeleteSessionByTokenHash(ctx, tokenHash); delErr != nil {
-				return Session{}, fmt.Errorf("auth: 回滚登录会话失败: %w（原始错误: %w）", delErr, err)
+				return Session{}, "", fmt.Errorf("auth: 回滚登录会话失败: %w（原始错误: %w）", delErr, err)
 			}
-			return Session{}, err
+			return Session{}, "", err
 		}
 	}
 
-	//nolint:gosec // G124: Cookie 始终设置 HttpOnly 与 SameSite=Lax，Secure 由部署环境 COOKIE_SECURE 控制。
-	http.SetCookie(w, &http.Cookie{
-		Name:     s.cookieName,
-		Value:    rawToken,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   s.cookieSecure,
-		SameSite: http.SameSiteLaxMode,
-		Expires:  expiresAt,
-		MaxAge:   int(s.ttl.Seconds()),
-	})
-
-	return session, nil
+	return session, rawToken, nil
 }
 
-// Logout 删除当前请求对应的数据库会话并清理 Cookie。
-func (s *Service) Logout(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
-	cookie, cookieErr := r.Cookie(s.cookieName)
-	if cookieErr != nil || cookie.Value == "" {
-		s.clearCookie(w)
-		return nil //nolint:nilerr // 未携带或携带空 Cookie 时视为已登出，直接清理 Cookie。
+// Logout 根据原始会话令牌删除数据库会话；空令牌时视为已登出并安全返回 nil。
+func (s *Service) Logout(ctx context.Context, rawToken string) error {
+	if rawToken == "" {
+		return nil
 	}
 
-	tokenHash := hashToken(cookie.Value)
+	tokenHash := hashToken(rawToken)
 	session, sessionErr := s.sessions.GetSessionByTokenHash(ctx, tokenHash)
 	if sessionErr != nil && !errors.Is(sessionErr, ErrNotFound) {
 		return sessionErr
@@ -183,7 +181,6 @@ func (s *Service) Logout(ctx context.Context, w http.ResponseWriter, r *http.Req
 	if err := s.sessions.DeleteSessionByTokenHash(ctx, tokenHash); err != nil {
 		return err
 	}
-	s.clearCookie(w)
 
 	if sessionErr == nil && s.audit != nil {
 		if err := s.audit.Record(ctx, audit.Entry{
@@ -200,14 +197,13 @@ func (s *Service) Logout(ctx context.Context, w http.ResponseWriter, r *http.Req
 	return nil
 }
 
-// Authenticate 从请求 Cookie 校验会话有效性，无效时返回 ErrUnauthorized。
-func (s *Service) Authenticate(ctx context.Context, r *http.Request) (Session, error) {
-	cookie, err := r.Cookie(s.cookieName)
-	if err != nil || cookie.Value == "" {
+// Authenticate 根据原始会话令牌校验会话有效性，无效时返回 ErrUnauthorized。
+func (s *Service) Authenticate(ctx context.Context, rawToken string) (Session, error) {
+	if rawToken == "" {
 		return Session{}, ErrUnauthorized
 	}
 
-	tokenHash := hashToken(cookie.Value)
+	tokenHash := hashToken(rawToken)
 	session, err := s.sessions.GetSessionByTokenHash(ctx, tokenHash)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -271,20 +267,6 @@ func (s *Service) randomHex(nBytes int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(buf), nil
-}
-
-func (s *Service) clearCookie(w http.ResponseWriter) {
-	//nolint:gosec // G124: Cookie 始终设置 HttpOnly 与 SameSite=Lax，Secure 由部署环境 COOKIE_SECURE 控制。
-	http.SetCookie(w, &http.Cookie{
-		Name:     s.cookieName,
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   s.cookieSecure,
-		SameSite: http.SameSiteLaxMode,
-		Expires:  time.Unix(1, 0),
-		MaxAge:   -1,
-	})
 }
 
 func hashToken(rawToken string) string {

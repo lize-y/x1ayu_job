@@ -16,9 +16,10 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
-	"github.com/lize-y/x1ayu_job/internal/domain/queue"
+	"github.com/lize-y/x1ayu_job/internal/domain/alert"
 	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 	"github.com/lize-y/x1ayu_job/internal/platform/db"
+	platformqueue "github.com/lize-y/x1ayu_job/internal/platform/queue"
 	"github.com/lize-y/x1ayu_job/migrations"
 )
 
@@ -38,13 +39,13 @@ func newAlertIntegrationPool(t *testing.T) *pgxpool.Pool {
 	if err := db.Migrate(ctx, pool, migrations.FS); err != nil {
 		t.Fatalf("执行集成测试迁移失败: %v", err)
 	}
-	if err := queue.RunMigrations(ctx, pool); err != nil {
+	if err := platformqueue.RunMigrations(ctx, pool); err != nil {
 		t.Fatalf("执行 River 迁移失败: %v", err)
 	}
 	return pool
 }
 
-func newAlertRiverEnqueuer(t *testing.T, pool *pgxpool.Pool) *queue.Enqueuer {
+func newAlertRiverEnqueuer(t *testing.T, pool *pgxpool.Pool) *alert.Enqueuer {
 	t.Helper()
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
@@ -52,7 +53,7 @@ func newAlertRiverEnqueuer(t *testing.T, pool *pgxpool.Pool) *queue.Enqueuer {
 	if err != nil {
 		t.Fatalf("创建 River 客户端失败: %v", err)
 	}
-	return queue.NewEnqueuer(client)
+	return alert.NewEnqueuer(client)
 }
 
 type failingAlertEnqueuer struct {
@@ -78,13 +79,16 @@ func newAlertIntegrationFixture(t *testing.T, withEnqueuer bool, enqueuer schedu
 	if withEnqueuer && enqueuer == nil {
 		enqueuer = newAlertRiverEnqueuer(t, pool)
 	}
-	store := scheduler.NewStoreWithAlertEnqueuer(pool, enqueuer)
+	store, err := scheduler.NewStoreWithAlertEnqueuer(pool, enqueuer)
+	if err != nil {
+		t.Fatalf("创建调度存储失败: %v", err)
+	}
 	projectID := fmt.Sprintf("itest-alert-%d", time.Now().UnixNano())
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if _, err := pool.Exec(cleanupCtx, `DELETE FROM river_job WHERE kind = $1 AND args->>'project_id' = $2`,
-			queue.AlertJobKind, projectID); err != nil {
+			alert.JobKind, projectID); err != nil {
 			t.Logf("清理 River 任务失败: %v", err)
 		}
 		if _, err := pool.Exec(cleanupCtx, `DELETE FROM project_endpoints WHERE project_id = $1`, projectID); err != nil {
@@ -157,7 +161,7 @@ FROM river_job
 WHERE kind = $1 AND args->>'run_id' = $2
 ORDER BY id DESC
 LIMIT 1
-`, queue.AlertJobKind, runID).Scan(&eventType, &traceID, &jobKey, &attempt)
+`, alert.JobKind, runID).Scan(&eventType, &traceID, &jobKey, &attempt)
 	if err != nil {
 		t.Fatalf("查询 River 告警任务失败: %v", err)
 	}
@@ -175,7 +179,7 @@ func TestAlertEnqueueAtomicWithStateTransitions(t *testing.T) {
 		t.Fatalf("MarkDead 失败: %v", err)
 	}
 	eventType, traceID, jobKey, attempt := queryAlertJob(t, fixture.pool, run.RunID)
-	if eventType != queue.EventTypeDead || traceID != run.TraceID || jobKey != "mark-dead-job" || attempt != run.Attempt {
+	if eventType != alert.EventTypeDead || traceID != run.TraceID || jobKey != "mark-dead-job" || attempt != run.Attempt {
 		t.Fatalf("MarkDead 入队参数异常: event=%s trace=%s job=%s attempt=%d", eventType, traceID, jobKey, attempt)
 	}
 
@@ -202,7 +206,7 @@ func TestAlertEnqueueAtomicWithStateTransitions(t *testing.T) {
 		t.Fatalf("回调结果 = %q，期望 dead", res.Outcome)
 	}
 	eventType, traceID, jobKey, attempt = queryAlertJob(t, fixture.pool, cbRun.RunID)
-	if eventType != queue.EventTypeDead || traceID != cbRun.TraceID || jobKey != "callback-dead-job" || attempt != cbRun.Attempt {
+	if eventType != alert.EventTypeDead || traceID != cbRun.TraceID || jobKey != "callback-dead-job" || attempt != cbRun.Attempt {
 		t.Fatalf("ApplyCallback 入队参数异常: event=%s trace=%s job=%s attempt=%d", eventType, traceID, jobKey, attempt)
 	}
 }
@@ -235,11 +239,11 @@ func TestAlertEnqueueOnReclaimDeadAndLeaseExpired(t *testing.T) {
 		t.Fatalf("ReclaimExpiredLeasesWithPolicy 失败: %v", err)
 	}
 	eventType, _, _, _ := queryAlertJob(t, fixture.pool, retryRun.RunID)
-	if eventType != queue.EventTypeLeaseExpired {
+	if eventType != alert.EventTypeLeaseExpired {
 		t.Fatalf("退回 RETRY_WAIT 的租约事件类型 = %q，期望 LEASE_EXPIRED", eventType)
 	}
 	eventType, _, _, _ = queryAlertJob(t, fixture.pool, deadRun.RunID)
-	if eventType != queue.EventTypeDead {
+	if eventType != alert.EventTypeDead {
 		t.Fatalf("进入 DEAD 的租约事件类型 = %q，期望 DEAD", eventType)
 	}
 }
@@ -250,7 +254,10 @@ func TestAlertEnqueueFailureRollsBackStateTransition(t *testing.T) {
 	defer cancel()
 
 	run := fixture.createClaimedRun(t, "rollback-mark-dead", false, 1)
-	failingStore := scheduler.NewStoreWithAlertEnqueuer(fixture.pool, failingAlertEnqueuer{})
+	failingStore, storeErr := scheduler.NewStoreWithAlertEnqueuer(fixture.pool, failingAlertEnqueuer{})
+	if storeErr != nil {
+		t.Fatalf("创建调度存储失败: %v", storeErr)
+	}
 	if err := failingStore.MarkDead(ctx, run.RunID, run.Attempt, 500, "boom", time.Now().UTC()); err == nil {
 		t.Fatal("入队失败时 MarkDead 应返回错误")
 	}
@@ -263,7 +270,7 @@ func TestAlertEnqueueFailureRollsBackStateTransition(t *testing.T) {
 	}
 	var count int
 	if countErr := fixture.pool.QueryRow(ctx, `SELECT COUNT(*) FROM river_job WHERE kind = $1 AND args->>'run_id' = $2`,
-		queue.AlertJobKind, run.RunID).Scan(&count); countErr != nil {
+		alert.JobKind, run.RunID).Scan(&count); countErr != nil {
 		t.Fatalf("统计 River 任务失败: %v", countErr)
 	}
 	if count != 0 {

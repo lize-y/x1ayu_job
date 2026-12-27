@@ -1,6 +1,11 @@
-package httpadmin
+// Package httpcallback 承载外部业务网关的异步回调与心跳续租入口。
+//
+// 该包与管理台 httpadmin 共享同一 HTTP 端口，但独立路由且不经过管理台 Session 与 CSRF 中间件：
+// 仅通过 X-Project-ID + X-Callback-Token（由领域层校验令牌哈希与项目归属）完成鉴权。
+package httpcallback
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -13,6 +18,30 @@ import (
 )
 
 const maxCallbackBodyBytes = 64 * 1024
+
+// CallbackAPI 为回调处理器依赖的最小调度领域接口。
+type CallbackAPI interface {
+	ApplyCallback(ctx context.Context, p scheduler.CallbackParams) (scheduler.CallbackResult, error)
+	ExtendAcceptedLease(ctx context.Context, p scheduler.ExtendLeaseParams) (scheduler.ExtendLeaseResult, error)
+}
+
+// Handler 处理异步回调与心跳续租请求。
+type Handler struct {
+	scheduler CallbackAPI
+}
+
+// NewHandler 创建回调处理器，scheduler 为必填的领域实现。
+func NewHandler(schedulerAPI CallbackAPI) *Handler {
+	return &Handler{scheduler: schedulerAPI}
+}
+
+// Routes 注册异步回调与心跳续租路由。
+func (h *Handler) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/callbacks/runs/{run_id}", h.handleRunCallback)
+	mux.HandleFunc("POST /api/v1/callbacks/runs/{run_id}/heartbeat", h.handleRunHeartbeat)
+	return mux
+}
 
 // handleRunCallback 处理业务网关异步执行结果回调。
 //
@@ -297,4 +326,19 @@ func callbackErrorResponse(err error) (status int, code, message string) {
 	default:
 		return http.StatusInternalServerError, contract.ErrorCodeInternalError, "回调处理失败"
 	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		slog.Default().Warn("写入 JSON 响应失败", slog.String("error", err.Error()))
+	}
+}
+
+func writeJSONError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]string{
+		"code":    code,
+		"message": message,
+	})
 }

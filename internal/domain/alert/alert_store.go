@@ -1,4 +1,4 @@
-package queue
+package alert
 
 import (
 	"context"
@@ -16,19 +16,19 @@ import (
 	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
-// AlertStore 相关的领域哨兵错误。
+// Store 相关的领域哨兵错误。
 var (
 	// ErrWebhookNotConfigured 表示尚未配置可用的钉钉机器人 Webhook。
-	ErrWebhookNotConfigured = errors.New("queue: 钉钉告警 Webhook 未配置")
+	ErrWebhookNotConfigured = errors.New("alert: 钉钉告警 Webhook 未配置")
 	// ErrAlertSettingsNotFound 表示全局告警配置记录不存在。
-	ErrAlertSettingsNotFound = errors.New("queue: 全局告警配置不存在")
+	ErrAlertSettingsNotFound = errors.New("alert: 全局告警配置不存在")
 )
 
 // NotifierFactory 抽象钉钉告警发送器构造，便于单元测试注入替身。
 type NotifierFactory func(webhookURL, secret string, timeout time.Duration) (notify.Notifier, error)
 
-// AlertSettings 表示全局钉钉告警配置原始模型，仅用于内部读取与 Worker 发送，不直接返回前端。
-type AlertSettings struct {
+// Settings 表示全局钉钉告警配置原始模型，仅用于内部读取与 Worker 发送，不直接返回前端。
+type Settings struct {
 	ID                      int
 	Enabled                 bool
 	WebhookURL              string
@@ -39,8 +39,8 @@ type AlertSettings struct {
 	UpdatedAt               time.Time
 }
 
-// AlertSettingsView 表示面向管理台前端的告警配置脱敏视图，不包含 Webhook 明文与加签密钥。
-type AlertSettingsView struct {
+// SettingsView 表示面向管理台前端的告警配置脱敏视图，不包含 Webhook 明文与加签密钥。
+type SettingsView struct {
 	Enabled                 bool      `json:"enabled"`
 	WebhookURLMasked        string    `json:"webhook_url_masked"`
 	WebhookConfigured       bool      `json:"webhook_configured"`
@@ -62,8 +62,8 @@ type UpdateAlertSettingsParams struct {
 	NotifyOnConsecutiveFail bool
 }
 
-// AlertStoreConfig 表示 AlertStore 的构造配置。
-type AlertStoreConfig struct {
+// StoreConfig 表示 Store 的构造配置。
+type StoreConfig struct {
 	// Pool 为必填的 PostgreSQL 连接池。
 	Pool *pgxpool.Pool
 	// Timeout 为单次钉钉告警请求超时，<=0 时使用 5 秒默认值。
@@ -74,8 +74,8 @@ type AlertStoreConfig struct {
 	Logger *slog.Logger
 }
 
-// AlertStore 负责全局 alert_settings 表读写、脱敏视图转换与测试告警发送。
-type AlertStore struct {
+// Store 负责全局 alert_settings 表读写、脱敏视图转换与测试告警发送。
+type Store struct {
 	pool            *pgxpool.Pool
 	timeout         time.Duration
 	appEnv          string
@@ -85,18 +85,18 @@ type AlertStore struct {
 }
 
 // NewAlertStore 基于连接池创建默认配置的全局告警存储。
-func NewAlertStore(pool *pgxpool.Pool) *AlertStore {
-	store, err := NewAlertStoreWithConfig(AlertStoreConfig{Pool: pool})
+func NewAlertStore(pool *pgxpool.Pool) *Store {
+	store, err := NewAlertStoreWithConfig(StoreConfig{Pool: pool})
 	if err != nil {
-		return &AlertStore{pool: pool}
+		return &Store{pool: pool}
 	}
 	return store
 }
 
 // NewAlertStoreWithConfig 按给定配置创建全局告警存储。
-func NewAlertStoreWithConfig(cfg AlertStoreConfig) (*AlertStore, error) {
+func NewAlertStoreWithConfig(cfg StoreConfig) (*Store, error) {
 	if cfg.Pool == nil {
-		return nil, errors.New("queue: 告警存储缺少数据库连接池")
+		return nil, errors.New("alert: 告警存储缺少数据库连接池")
 	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
@@ -110,7 +110,7 @@ func NewAlertStoreWithConfig(cfg AlertStoreConfig) (*AlertStore, error) {
 	if appEnv == "" {
 		appEnv = "dev"
 	}
-	return &AlertStore{
+	return &Store{
 		pool:            cfg.Pool,
 		timeout:         timeout,
 		appEnv:          appEnv,
@@ -121,7 +121,7 @@ func NewAlertStoreWithConfig(cfg AlertStoreConfig) (*AlertStore, error) {
 }
 
 // SetNotifierFactory 替换钉钉发送器工厂，仅用于测试或自定义注入。
-func (s *AlertStore) SetNotifierFactory(factory NotifierFactory) {
+func (s *Store) SetNotifierFactory(factory NotifierFactory) {
 	if s == nil || factory == nil {
 		return
 	}
@@ -142,8 +142,8 @@ func MaskWebhookURL(raw string) string {
 }
 
 // MaskAlertSettings 将原始全局告警配置转换为不含任何敏感明文的脱敏视图。
-func MaskAlertSettings(settings AlertSettings) AlertSettingsView {
-	return AlertSettingsView{
+func MaskAlertSettings(settings Settings) SettingsView {
+	return SettingsView{
 		Enabled:                 settings.Enabled,
 		WebhookURLMasked:        MaskWebhookURL(settings.WebhookURL),
 		WebhookConfigured:       strings.TrimSpace(settings.WebhookURL) != "",
@@ -155,8 +155,8 @@ func MaskAlertSettings(settings AlertSettings) AlertSettingsView {
 	}
 }
 
-func scanAlertSettings(scanner interface{ Scan(dest ...any) error }) (AlertSettings, error) {
-	var settings AlertSettings
+func scanAlertSettings(scanner interface{ Scan(dest ...any) error }) (Settings, error) {
+	var settings Settings
 	if err := scanner.Scan(
 		&settings.ID,
 		&settings.Enabled,
@@ -167,15 +167,15 @@ func scanAlertSettings(scanner interface{ Scan(dest ...any) error }) (AlertSetti
 		&settings.NotifyOnConsecutiveFail,
 		&settings.UpdatedAt,
 	); err != nil {
-		return AlertSettings{}, err
+		return Settings{}, err
 	}
 	return settings, nil
 }
 
 // Get 读取全局告警配置原始记录，仅供内部 Worker 与测试发送使用。
-func (s *AlertStore) Get(ctx context.Context) (AlertSettings, error) {
+func (s *Store) Get(ctx context.Context) (Settings, error) {
 	if s == nil || s.pool == nil {
-		return AlertSettings{}, errors.New("queue: 告警存储未初始化")
+		return Settings{}, errors.New("alert: 告警存储未初始化")
 	}
 	settings, err := scanAlertSettings(s.pool.QueryRow(ctx, `
 SELECT id, enabled, webhook_url, secret, notify_on_dead, notify_on_lease_expired,
@@ -185,42 +185,42 @@ WHERE id = 1
 `))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return AlertSettings{}, ErrAlertSettingsNotFound
+			return Settings{}, ErrAlertSettingsNotFound
 		}
-		return AlertSettings{}, fmt.Errorf("queue: 读取全局告警配置失败: %w", err)
+		return Settings{}, fmt.Errorf("alert: 读取全局告警配置失败: %w", err)
 	}
 	return settings, nil
 }
 
 // GetSettings 与 Get 等价，提供语义化别名。
-func (s *AlertStore) GetSettings(ctx context.Context) (AlertSettings, error) {
+func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
 	return s.Get(ctx)
 }
 
 // GetAlertSettings 与 Get 等价，提供完整命名别名。
-func (s *AlertStore) GetAlertSettings(ctx context.Context) (AlertSettings, error) {
+func (s *Store) GetAlertSettings(ctx context.Context) (Settings, error) {
 	return s.Get(ctx)
 }
 
 // GetView 读取全局告警配置并返回脱敏后的前端安全视图。
-func (s *AlertStore) GetView(ctx context.Context) (AlertSettingsView, error) {
+func (s *Store) GetView(ctx context.Context) (SettingsView, error) {
 	settings, err := s.Get(ctx)
 	if err != nil {
-		return AlertSettingsView{}, err
+		return SettingsView{}, err
 	}
 	return MaskAlertSettings(settings), nil
 }
 
 // Update 更新全局告警配置；WebhookURL 与 Secret 留空时保留数据库原值。
-func (s *AlertStore) Update(ctx context.Context, input UpdateAlertSettingsParams) (AlertSettings, error) {
+func (s *Store) Update(ctx context.Context, input UpdateAlertSettingsParams) (Settings, error) {
 	if s == nil || s.pool == nil {
-		return AlertSettings{}, errors.New("queue: 告警存储未初始化")
+		return Settings{}, errors.New("alert: 告警存储未初始化")
 	}
 	if _, err := s.pool.Exec(ctx, `
 INSERT INTO alert_settings (id) VALUES (1)
 ON CONFLICT (id) DO NOTHING
 `); err != nil {
-		return AlertSettings{}, fmt.Errorf("queue: 初始化全局告警配置失败: %w", err)
+		return Settings{}, fmt.Errorf("alert: 初始化全局告警配置失败: %w", err)
 	}
 	settings, err := scanAlertSettings(s.pool.QueryRow(ctx, `
 UPDATE alert_settings
@@ -238,28 +238,28 @@ RETURNING id, enabled, webhook_url, secret, notify_on_dead, notify_on_lease_expi
 		input.NotifyOnDead, input.NotifyOnLeaseExpired, input.NotifyOnConsecutiveFail))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return AlertSettings{}, ErrAlertSettingsNotFound
+			return Settings{}, ErrAlertSettingsNotFound
 		}
-		return AlertSettings{}, fmt.Errorf("queue: 更新全局告警配置失败: %w", err)
+		return Settings{}, fmt.Errorf("alert: 更新全局告警配置失败: %w", err)
 	}
 	return settings, nil
 }
 
 // UpdateSettings 与 Update 等价，提供语义化别名。
-func (s *AlertStore) UpdateSettings(ctx context.Context, input UpdateAlertSettingsParams) (AlertSettings, error) {
+func (s *Store) UpdateSettings(ctx context.Context, input UpdateAlertSettingsParams) (Settings, error) {
 	return s.Update(ctx, input)
 }
 
 // UpdateAlertSettings 与 Update 等价，提供完整命名别名。
-func (s *AlertStore) UpdateAlertSettings(ctx context.Context, input UpdateAlertSettingsParams) (AlertSettings, error) {
+func (s *Store) UpdateAlertSettings(ctx context.Context, input UpdateAlertSettingsParams) (Settings, error) {
 	return s.Update(ctx, input)
 }
 
 // SendTestAlert 使用已保存的全局钉钉机器人配置发送一条测试告警。
 // 返回错误与日志均不包含 Webhook 地址或加签密钥明文。
-func (s *AlertStore) SendTestAlert(ctx context.Context) error {
+func (s *Store) SendTestAlert(ctx context.Context) error {
 	if s == nil || s.pool == nil {
-		return errors.New("queue: 告警存储未初始化")
+		return errors.New("alert: 告警存储未初始化")
 	}
 	settings, err := s.Get(ctx)
 	if err != nil {
@@ -275,7 +275,7 @@ func (s *AlertStore) SendTestAlert(ctx context.Context) error {
 	}
 	notifier, err := factory(webhookURL, settings.Secret, s.timeout)
 	if err != nil {
-		return errors.New("queue: 初始化测试告警发送器失败")
+		return errors.New("alert: 初始化测试告警发送器失败")
 	}
 	nowFn := s.now
 	if nowFn == nil {
@@ -299,7 +299,7 @@ func (s *AlertStore) SendTestAlert(ctx context.Context) error {
 			slog.String("trace_id", traceID),
 			slog.String("error", err.Error()),
 		)
-		return fmt.Errorf("queue: 发送测试告警失败: %w", err)
+		return fmt.Errorf("alert: 发送测试告警失败: %w", err)
 	}
 	s.logger.InfoContext(ctx, "发送测试告警成功",
 		slog.String("trace_id", traceID),
