@@ -74,7 +74,7 @@ flowchart TB
 | :--- | :--- |
 | 进程启动、多角色装配与优雅停机 | `cmd/admin-api/main.go` |
 | 对外 HTTP 触发、回调、心跳与 HMAC 签名契约 | `docs/contract.md`、`pkg/contract/`、`pkg/jobsdk/` |
-| 数据库表结构演进（RBAC / 调度双表 / 告警 / 菜单 / 回调超时策略） | `migrations/00001_*.sql` ~ `migrations/00005_*.sql` |
+| 数据库基线表结构（RBAC / 审计 / 调度双表 / 告警 / 回调超时策略） | `migrations/00001_init.sql`（River 内部表由 `rivermigrate` 管理） |
 | 任务规划、抢占、状态流转、租约回收、死信重放 SQL | `internal/domain/scheduler/store_*.go` |
 | HTTP 签名投递与状态码分支处理 | `internal/domain/scheduler/dispatcher.go` |
 | 后台 3 循环（规划 / 抢占下发 / 租约回收） | `internal/domain/scheduler/runner.go` |

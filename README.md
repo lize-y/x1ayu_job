@@ -58,7 +58,7 @@ x1ayu_job/
 │   ├── templates/          # htmx + Go html/template 页面与局部片段
 │   └── static/             # 静态资源（CSS / htmx.min.js）
 ├── design/                 # OpenPencil 设计稿（x1ayu_job_ui.fig）、Design Tokens（tokens.css）与预览图（previews/）
-├── migrations/             # goose 业务表迁移脚本（00001~00005：RBAC、调度核心、告警配置、菜单排序对齐、异步回调超时策略与心跳；River 内部表由 rivermigrate 管理）
+├── migrations/             # goose 基线业务表迁移脚本（00001_init.sql：RBAC、审计、调度核心双表与告警配置；River 内部表由 rivermigrate 管理）
 ├── .env.example            # 本地环境变量配置模板（复制为 .env 连接外部 PostgreSQL 16）
 ├── scripts/
 │   ├── mock-gateway/       # Mock 业务网关（模拟 200/202/500/超时/重放）
