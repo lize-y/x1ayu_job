@@ -58,7 +58,7 @@ func actionPillClass(action string) string {
 	case strings.Contains(lower, "replay"), strings.Contains(lower, "delete"):
 		return "pill pill-danger"
 	case strings.Contains(lower, "create"), strings.Contains(lower, "toggle"), strings.Contains(lower, "trigger"),
-		strings.Contains(lower, "rotate"), strings.Contains(lower, "update"), strings.Contains(lower, "assign"),
+		strings.Contains(lower, "rotate"), strings.Contains(lower, "clear"), strings.Contains(lower, "update"), strings.Contains(lower, "assign"),
 		strings.Contains(lower, "ensure"):
 		return "pill pill-warn"
 	case strings.Contains(lower, "login"), strings.Contains(lower, "logout"):
@@ -148,10 +148,12 @@ func auditActionOptions() []string {
 		"endpoint.create",
 		"endpoint.toggle",
 		"endpoint.rotate_key",
+		"endpoint.clear_secondary_key",
 		"job.create",
 		"job.toggle",
 		"job.trigger",
 		"run.replay",
+		"run.replay_batch",
 		"user.create",
 		"user.assign_roles",
 		"role.create",

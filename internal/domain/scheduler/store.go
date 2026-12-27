@@ -340,6 +340,81 @@ RETURNING id, project_id, name, base_url, active_key_id, active_secret,
 	return ep, nil
 }
 
+// RotateEndpointKey 原子轮换接入点主密钥：将当前主密钥降级为备密钥并启用新的主密钥。
+//
+// 新 Key ID 与当前主 Key ID 相同时拒绝轮换；整个切换由单条 UPDATE 完成，避免出现主密钥空窗。
+func (s *Store) RotateEndpointKey(ctx context.Context, projectID, newKeyID, newSecret string) (ProjectEndpoint, error) {
+	if s == nil || s.pool == nil {
+		return ProjectEndpoint{}, errors.New("scheduler: 存储未初始化")
+	}
+	projectID = strings.TrimSpace(projectID)
+	newKeyID = strings.TrimSpace(newKeyID)
+	if projectID == "" {
+		return ProjectEndpoint{}, errors.New("scheduler: 轮换密钥缺少 project_id")
+	}
+	if newKeyID == "" || strings.TrimSpace(newSecret) == "" {
+		return ProjectEndpoint{}, errors.New("scheduler: 轮换密钥缺少新 Key ID 或新 Secret")
+	}
+
+	ep, err := scanEndpoint(s.pool.QueryRow(ctx, `
+UPDATE project_endpoints
+SET secondary_key_id = active_key_id,
+    secondary_secret = active_secret,
+    active_key_id = $2,
+    active_secret = $3,
+    updated_at = NOW()
+WHERE project_id = $1
+  AND active_key_id <> $2
+RETURNING id, project_id, name, base_url, active_key_id, active_secret,
+  secondary_key_id, secondary_secret, http_timeout_ms, status, alert_mode, alert_webhook_url, alert_secret, created_at, updated_at
+`, projectID, newKeyID, newSecret))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			var currentKeyID string
+			checkErr := s.pool.QueryRow(ctx, `
+SELECT active_key_id FROM project_endpoints WHERE project_id = $1
+`, projectID).Scan(&currentKeyID)
+			if checkErr != nil {
+				if errors.Is(checkErr, pgx.ErrNoRows) {
+					return ProjectEndpoint{}, fmt.Errorf("scheduler: 轮换密钥失败: %w", ErrNotFound)
+				}
+				return ProjectEndpoint{}, fmt.Errorf("scheduler: 轮换密钥失败: %w", checkErr)
+			}
+			return ProjectEndpoint{}, errors.New("scheduler: 新 Key ID 不能与当前主 Key 相同")
+		}
+		return ProjectEndpoint{}, fmt.Errorf("scheduler: 轮换密钥失败: %w", err)
+	}
+	return ep, nil
+}
+
+// ClearEndpointSecondaryKey 清理接入点过渡期备密钥，仅保留当前主密钥。
+func (s *Store) ClearEndpointSecondaryKey(ctx context.Context, projectID string) (ProjectEndpoint, error) {
+	if s == nil || s.pool == nil {
+		return ProjectEndpoint{}, errors.New("scheduler: 存储未初始化")
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return ProjectEndpoint{}, errors.New("scheduler: 清理备密钥缺少 project_id")
+	}
+
+	ep, err := scanEndpoint(s.pool.QueryRow(ctx, `
+UPDATE project_endpoints
+SET secondary_key_id = '',
+    secondary_secret = '',
+    updated_at = NOW()
+WHERE project_id = $1
+RETURNING id, project_id, name, base_url, active_key_id, active_secret,
+  secondary_key_id, secondary_secret, http_timeout_ms, status, alert_mode, alert_webhook_url, alert_secret, created_at, updated_at
+`, projectID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ProjectEndpoint{}, fmt.Errorf("scheduler: 清理备密钥失败: %w", ErrNotFound)
+		}
+		return ProjectEndpoint{}, fmt.Errorf("scheduler: 清理备密钥失败: %w", err)
+	}
+	return ep, nil
+}
+
 func normalizeAlertMode(raw string) (string, error) {
 	mode := strings.ToUpper(strings.TrimSpace(raw))
 	if mode == "" {
@@ -1487,6 +1562,140 @@ RETURNING id, run_id, parent_run_id, project_id, job_key, idempotency_key,
 		return JobRun{}, mapWriteError("scheduler: 创建手动执行记录失败", err)
 	}
 	return run, nil
+}
+
+// ReplayDeadRun 为指定 DEAD 执行记录创建新的 PENDING 重放记录，原 DEAD 现场保持不变。
+//
+// 新记录通过 parent_run_id 关联原执行记录，继承业务字段并生成新的 run_id、trace_id 与唯一幂等键。
+func (s *Store) ReplayDeadRun(ctx context.Context, runID string) (JobRun, error) {
+	if s == nil || s.pool == nil {
+		return JobRun{}, errors.New("scheduler: 存储未初始化")
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return JobRun{}, errors.New("scheduler: 重放缺少 run_id")
+	}
+
+	var replayed JobRun
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		original, err := scanJobRun(tx.QueryRow(ctx, `
+SELECT id, run_id, parent_run_id, project_id, job_key, idempotency_key,
+  status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
+  callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
+  finished_at, created_at, updated_at
+FROM job_runs
+WHERE run_id = $1
+FOR UPDATE
+`, runID))
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("scheduler: 重放查询执行记录失败: %w", ErrNotFound)
+			}
+			return fmt.Errorf("scheduler: 查询待重放执行记录失败: %w", err)
+		}
+		if original.Status != RunStatusDead {
+			return fmt.Errorf("scheduler: 仅 DEAD 执行记录允许重放: %w", ErrStateConflict)
+		}
+
+		newRunID, idErr := NewRunID()
+		if idErr != nil {
+			return idErr
+		}
+		payload := original.Payload
+		if len(payload) == 0 {
+			payload = []byte("{}")
+		}
+		idempotencyKey := fmt.Sprintf("%s:%s:replay:%s", original.ProjectID, original.JobKey, newRunID)
+		traceID := observability.NewTraceID()
+
+		replayed, err = scanJobRun(tx.QueryRow(ctx, `
+INSERT INTO job_runs (
+  run_id, parent_run_id, project_id, job_key, idempotency_key, status, attempt,
+  max_retries, scheduled_at, next_run_at, payload, trace_id, is_replay
+)
+VALUES ($1, $2, $3, $4, $5, 'PENDING', 0, $6, NOW(), NOW(), $7, $8, TRUE)
+RETURNING id, run_id, parent_run_id, project_id, job_key, idempotency_key,
+  status, attempt, max_retries, scheduled_at, next_run_at, lease_until,
+  callback_token_hash, payload, trace_id, is_replay, last_http_status, last_error,
+  finished_at, created_at, updated_at
+`, newRunID, original.RunID, original.ProjectID, original.JobKey, idempotencyKey,
+			original.MaxRetries, string(payload), traceID))
+		if err != nil {
+			return mapWriteError("scheduler: 创建重放执行记录失败", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return JobRun{}, err
+	}
+	return replayed, nil
+}
+
+// ReplayDeadRunsBatch 逐条校验并重放一批 DEAD 执行记录，单批去重后最多 50 条。
+//
+// 单条不存在或状态非 DEAD 时记录跳过原因并继续处理其余记录，返回成功列表与跳过明细。
+func (s *Store) ReplayDeadRunsBatch(ctx context.Context, runIDs []string) (BatchReplayResult, error) {
+	if s == nil || s.pool == nil {
+		return BatchReplayResult{}, errors.New("scheduler: 存储未初始化")
+	}
+	uniqueIDs, err := dedupeReplayRunIDs(runIDs)
+	if err != nil {
+		return BatchReplayResult{}, err
+	}
+	result := BatchReplayResult{
+		Requested: len(uniqueIDs),
+		Replayed:  make([]JobRun, 0, len(uniqueIDs)),
+		Skipped:   make([]ReplaySkip, 0),
+	}
+	for _, runID := range uniqueIDs {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return result, ctxErr
+		}
+		replayed, replayErr := s.ReplayDeadRun(ctx, runID)
+		if replayErr != nil {
+			result.Skipped = append(result.Skipped, ReplaySkip{
+				RunID:  runID,
+				Reason: replaySkipReason(replayErr),
+			})
+			continue
+		}
+		result.Replayed = append(result.Replayed, replayed)
+	}
+	return result, nil
+}
+
+// dedupeReplayRunIDs 清理空白并按首次出现顺序去重，同时校验单批上限。
+func dedupeReplayRunIDs(runIDs []string) ([]string, error) {
+	seen := make(map[string]bool, len(runIDs))
+	unique := make([]string, 0, len(runIDs))
+	for _, raw := range runIDs {
+		runID := strings.TrimSpace(raw)
+		if runID == "" || seen[runID] {
+			continue
+		}
+		seen[runID] = true
+		unique = append(unique, runID)
+	}
+	if len(unique) == 0 {
+		return nil, errors.New("scheduler: 批量重放缺少有效 run_id")
+	}
+	if len(unique) > MaxReplayBatchSize {
+		return nil, fmt.Errorf("scheduler: 批量重放单批最多 %d 条", MaxReplayBatchSize)
+	}
+	return unique, nil
+}
+
+func replaySkipReason(err error) string {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return "执行记录不存在"
+	case errors.Is(err, ErrStateConflict):
+		return "仅死信状态允许重放"
+	case errors.Is(err, ErrDuplicate):
+		return "幂等键冲突"
+	default:
+		return "重放失败"
+	}
 }
 
 // GetRunByRunID 按 run_id 查询单条执行记录。

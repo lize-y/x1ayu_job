@@ -56,6 +56,8 @@ type SchedulerAPI interface {
 	CreateEndpoint(ctx context.Context, p scheduler.CreateEndpointParams) (scheduler.ProjectEndpoint, error)
 	ListEndpoints(ctx context.Context) ([]scheduler.ProjectEndpoint, error)
 	ToggleEndpointStatus(ctx context.Context, projectID string) (scheduler.ProjectEndpoint, error)
+	RotateEndpointKey(ctx context.Context, projectID, newKeyID, newSecret string) (scheduler.ProjectEndpoint, error)
+	ClearEndpointSecondaryKey(ctx context.Context, projectID string) (scheduler.ProjectEndpoint, error)
 	CreateJobDefinition(ctx context.Context, p scheduler.CreateJobDefinitionParams) (scheduler.JobDefinition, error)
 	ListJobDefinitions(ctx context.Context) ([]scheduler.JobDefinition, error)
 	ToggleJobDefinitionStatus(ctx context.Context, projectID, jobKey string) (scheduler.JobDefinition, error)
@@ -64,6 +66,8 @@ type SchedulerAPI interface {
 	GetJobRunByRunID(ctx context.Context, runID string) (scheduler.JobRun, error)
 	ListAttemptsByRunID(ctx context.Context, runID string) ([]scheduler.AttemptRecord, error)
 	ApplyCallback(ctx context.Context, p scheduler.CallbackParams) (scheduler.CallbackResult, error)
+	ReplayDeadRun(ctx context.Context, runID string) (scheduler.JobRun, error)
+	ReplayDeadRunsBatch(ctx context.Context, runIDs []string) (scheduler.BatchReplayResult, error)
 }
 
 // AuditAPI 为管理台处理器依赖的最小审计记录接口。
@@ -235,9 +239,13 @@ func (h *Handler) Routes() http.Handler {
 	mux.Handle("GET /endpoints", readGuard(perm.EndpointRead, h.handleListEndpoints))
 	mux.Handle("POST /endpoints", writeGuard(perm.EndpointWrite, h.handleCreateEndpoint))
 	mux.Handle("POST /endpoints/{project_id}/toggle", writeGuard(perm.EndpointWrite, h.handleToggleEndpoint))
+	mux.Handle("POST /endpoints/{project_id}/rotate-key", writeGuard(perm.EndpointWrite, h.handleRotateEndpointKey))
+	mux.Handle("POST /endpoints/{project_id}/clear-secondary-key", writeGuard(perm.EndpointWrite, h.handleClearEndpointSecondaryKey))
 	mux.Handle("GET /api/v1/endpoints", readGuard(perm.EndpointRead, h.handleListEndpoints))
 	mux.Handle("POST /api/v1/endpoints", writeGuard(perm.EndpointWrite, h.handleCreateEndpoint))
 	mux.Handle("POST /api/v1/endpoints/{project_id}/toggle", writeGuard(perm.EndpointWrite, h.handleToggleEndpoint))
+	mux.Handle("POST /api/v1/endpoints/{project_id}/rotate-key", writeGuard(perm.EndpointWrite, h.handleRotateEndpointKey))
+	mux.Handle("POST /api/v1/endpoints/{project_id}/clear-secondary-key", writeGuard(perm.EndpointWrite, h.handleClearEndpointSecondaryKey))
 
 	mux.Handle("GET /jobs", readGuard(perm.JobRead, h.handleListJobs))
 	mux.Handle("POST /jobs", writeGuard(perm.JobWrite, h.handleCreateJob))
@@ -250,8 +258,12 @@ func (h *Handler) Routes() http.Handler {
 
 	mux.Handle("GET /runs", readGuard(perm.RunRead, h.handleListRuns))
 	mux.Handle("GET /runs/{run_id}", readGuard(perm.RunRead, h.handleRunDetail))
+	mux.Handle("POST /runs/{run_id}/replay", writeGuard(perm.RunReplay, h.handleReplayRun))
+	mux.Handle("POST /runs/replay-batch", writeGuard(perm.RunReplay, h.handleReplayRunsBatch))
 	mux.Handle("GET /api/v1/runs", readGuard(perm.RunRead, h.handleListRuns))
 	mux.Handle("GET /api/v1/runs/{run_id}", readGuard(perm.RunRead, h.handleRunDetail))
+	mux.Handle("POST /api/v1/runs/{run_id}/replay", writeGuard(perm.RunReplay, h.handleReplayRun))
+	mux.Handle("POST /api/v1/runs/replay-batch", writeGuard(perm.RunReplay, h.handleReplayRunsBatch))
 
 	mux.Handle("GET /api/v1/alerts", readGuard(perm.AlertRead, h.handleGetAlerts))
 	mux.Handle("POST /api/v1/alerts", writeGuard(perm.AlertWrite, h.handleUpdateAlerts))

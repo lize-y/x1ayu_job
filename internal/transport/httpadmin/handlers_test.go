@@ -93,6 +93,7 @@ func (f *fakeAuthAPI) NavMenus(_ context.Context, _ int64) ([]auth.Menu, error) 
 }
 
 type fakeUserAPI struct {
+	mu          sync.Mutex
 	users       []auth.User
 	listErr     error
 	listCalls   int
@@ -110,6 +111,8 @@ type fakeUserAPI struct {
 }
 
 func (f *fakeUserAPI) CreateUser(_ context.Context, actor auth.Actor, input auth.CreateUserInput) (auth.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.createCalls++
 	f.createActor = actor
 	f.createInput = input
@@ -123,6 +126,8 @@ func (f *fakeUserAPI) CreateUser(_ context.Context, actor auth.Actor, input auth
 }
 
 func (f *fakeUserAPI) ListUsers(_ context.Context) ([]auth.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.listCalls++
 	if f.listErr != nil {
 		return nil, f.listErr
@@ -144,6 +149,7 @@ func (f *fakeUserAPI) AssignRoles(_ context.Context, actor auth.Actor, userID in
 }
 
 type fakeRoleAPI struct {
+	mu          sync.Mutex
 	roles       []auth.Role
 	listErr     error
 	listCalls   int
@@ -159,6 +165,8 @@ type fakeRoleAPI struct {
 }
 
 func (f *fakeRoleAPI) CreateRole(_ context.Context, _ auth.Actor, input auth.RoleInput) (auth.Role, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.createCalls++
 	f.createInput = input
 	if f.createErr != nil {
@@ -168,6 +176,8 @@ func (f *fakeRoleAPI) CreateRole(_ context.Context, _ auth.Actor, input auth.Rol
 }
 
 func (f *fakeRoleAPI) ListRoles(_ context.Context) ([]auth.Role, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.listCalls++
 	if f.listErr != nil {
 		return nil, f.listErr
@@ -185,6 +195,7 @@ func (f *fakeRoleAPI) AssignMenus(_ context.Context, _ auth.Actor, roleID int64,
 }
 
 type fakeMenuAPI struct {
+	mu          sync.Mutex
 	menus       []auth.Menu
 	listErr     error
 	listCalls   int
@@ -209,6 +220,8 @@ func (f *fakeMenuAPI) CreateMenu(_ context.Context, actor auth.Actor, input auth
 }
 
 func (f *fakeMenuAPI) List(_ context.Context) ([]auth.Menu, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.listCalls++
 	if f.listErr != nil {
 		return nil, f.listErr
@@ -219,6 +232,8 @@ func (f *fakeMenuAPI) List(_ context.Context) ([]auth.Menu, error) {
 }
 
 func (f *fakeMenuAPI) ListTree(_ context.Context) ([]auth.Menu, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.treeCalls++
 	if f.treeErr != nil {
 		return nil, f.treeErr
