@@ -46,12 +46,17 @@ func (h *Handler) Routes() http.Handler {
 // handleRunCallback 处理业务网关异步执行结果回调。
 //
 // 该入口只校验 X-Project-ID + X-Callback-Token 归属与令牌，不依赖管理台 Session/CSRF；
+// 读取 X-Trace-ID 并写入请求 context（供领域层与日志使用）以及响应头回写；
 // 日志仅记录关联字段与结果枚举，严禁输出 Callback Token 原文。
 func (h *Handler) handleRunCallback(w http.ResponseWriter, r *http.Request) {
 	runID := strings.TrimSpace(r.PathValue("run_id"))
 	traceID := observability.TraceIDFromContext(r.Context())
 	if traceID == "" {
 		traceID = strings.TrimSpace(r.Header.Get(contract.HeaderTraceID))
+	}
+	if traceID != "" {
+		w.Header().Set(contract.HeaderTraceID, traceID)
+		r = r.WithContext(observability.WithTraceID(r.Context(), traceID))
 	}
 	projectID := strings.TrimSpace(r.Header.Get(contract.HeaderProjectID))
 	callbackToken := strings.TrimSpace(r.Header.Get(contract.HeaderCallbackToken))
@@ -192,12 +197,17 @@ func logCallbackRejected(r *http.Request, traceID, projectID, runID string, atte
 // handleRunHeartbeat 处理异步任务执行期间的心跳续租请求。
 //
 // 该入口与回调入口一致，仅校验 X-Project-ID + X-Callback-Token 归属与令牌，不依赖管理台 Session/CSRF；
+// 读取 X-Trace-ID 并写入请求 context（供领域层与日志使用）以及响应头回写；
 // 日志仅记录关联字段与结果枚举，严禁输出 Callback Token 原文。
 func (h *Handler) handleRunHeartbeat(w http.ResponseWriter, r *http.Request) {
 	runID := strings.TrimSpace(r.PathValue("run_id"))
 	traceID := observability.TraceIDFromContext(r.Context())
 	if traceID == "" {
 		traceID = strings.TrimSpace(r.Header.Get(contract.HeaderTraceID))
+	}
+	if traceID != "" {
+		w.Header().Set(contract.HeaderTraceID, traceID)
+		r = r.WithContext(observability.WithTraceID(r.Context(), traceID))
 	}
 	projectID := strings.TrimSpace(r.Header.Get(contract.HeaderProjectID))
 	callbackToken := strings.TrimSpace(r.Header.Get(contract.HeaderCallbackToken))

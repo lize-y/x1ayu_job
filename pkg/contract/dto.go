@@ -118,6 +118,8 @@ type HeartbeatRequest struct {
 	Attempt         int    `json:"attempt"`
 	ExtendSeconds   int    `json:"extend_seconds,omitempty"`
 	ProgressMessage string `json:"progress_message,omitempty"`
+	// TraceID 仅用于客户端在 X-Trace-ID 请求头透传原链路 TraceID，不参与 JSON 请求体序列化。
+	TraceID string `json:"-"`
 }
 
 // HeartbeatResponse 表示调度中心对心跳续租请求的标准响应体。

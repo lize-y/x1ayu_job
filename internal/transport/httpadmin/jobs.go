@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
-	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
 // JobDefinitionView 为任务定义的页面与 API 视图，不包含业务 Payload 明文。
@@ -279,7 +278,7 @@ func (h *Handler) handleTriggerJob(w http.ResponseWriter, r *http.Request) {
 	}
 	params.ProjectID = projectID
 	params.JobKey = jobKey
-	params.TraceID = observability.TraceIDFromContext(r.Context())
+	params.TraceID = requestTraceID(r)
 
 	run, err := h.runs.CreateManualRun(r.Context(), params)
 	if err != nil {

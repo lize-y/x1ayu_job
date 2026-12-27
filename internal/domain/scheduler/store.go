@@ -42,6 +42,7 @@ func (NoopAlertEnqueuer) EnqueueAlertTx(_ context.Context, _ pgx.Tx, _ AlertEven
 type Store struct {
 	pool          *pgxpool.Pool
 	alertEnqueuer AlertEnqueuer
+	metrics       MetricsRecorder
 	now           func() time.Time
 }
 
@@ -58,6 +59,22 @@ func NewStoreWithAlertEnqueuer(pool *pgxpool.Pool, enqueuer AlertEnqueuer) (*Sto
 		return nil, errors.New("scheduler: 必须显式提供 AlertEnqueuer（单测可传入 NoopAlertEnqueuer{}）")
 	}
 	return &Store{pool: pool, alertEnqueuer: enqueuer, now: time.Now}, nil
+}
+
+// SetMetricsRecorder 注入可选的指标采集器；传 nil 或未注入时所有指标观测自动降级为空操作。
+func (s *Store) SetMetricsRecorder(recorder MetricsRecorder) {
+	if s == nil {
+		return
+	}
+	s.metrics = recorder
+}
+
+// recordLeaseReclaimed 在成功回收租约后递增对应 stage 与 action 的指标计数。
+func (s *Store) recordLeaseReclaimed(stage, action string) {
+	if s == nil || s.metrics == nil {
+		return
+	}
+	s.metrics.IncLeaseReclaimed(stage, action)
 }
 
 // currentTime 返回 Store 当前时间基准，未注入时钟时回退到 time.Now。
@@ -77,8 +94,11 @@ func (s *Store) enqueueAlertTx(ctx context.Context, tx pgx.Tx, event AlertEvent)
 	} else {
 		event.OccurredAt = event.OccurredAt.UTC()
 	}
-	if event.TraceID == "" {
+	if strings.TrimSpace(event.TraceID) == "" {
 		event.TraceID = observability.TraceIDFromContext(ctx)
+	}
+	if strings.TrimSpace(event.TraceID) == "" {
+		event.TraceID = observability.NewTraceID()
 	}
 	if err := s.alertEnqueuer.EnqueueAlertTx(ctx, tx, event); err != nil {
 		return fmt.Errorf("scheduler: 事务内入队告警事件失败: %w", err)

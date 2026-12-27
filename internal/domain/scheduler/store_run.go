@@ -692,6 +692,12 @@ RETURNING lease_until
 	return result, nil
 }
 
+// reclaimedEvent 记录一次租约回收的原始阶段与目标状态，用于事务提交后的指标计数。
+type reclaimedEvent struct {
+	stage  string
+	action string
+}
+
 // ReclaimExpiredLeases 按默认退避策略回收到期租约，返回本次实际处理的记录数。
 func (s *Store) ReclaimExpiredLeases(ctx context.Context, limit int) (int, error) {
 	return s.ReclaimExpiredLeasesWithPolicy(ctx, limit, DefaultBackoffPolicy())
@@ -715,6 +721,8 @@ func (s *Store) ReclaimExpiredLeasesWithPolicy(ctx context.Context, limit int, p
 	}
 	now := s.currentTime()
 	reclaimed := 0
+	// reclaimedEvents 暂存本次事务内成功回收的 (原阶段, 目标状态)，仅事务提交后递增指标计数。
+	reclaimedEvents := make([]reclaimedEvent, 0, limit)
 	err := s.withTx(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 SELECT id, run_id, parent_run_id, project_id, job_key, idempotency_key,
@@ -836,12 +844,17 @@ ON CONFLICT (run_id, attempt) DO UPDATE SET
 			}); enqueueErr != nil {
 				return enqueueErr
 			}
+			// 指标在事务内只暂存，待外层提交成功后再递增，避免事务回滚导致计数虚增。
+			reclaimedEvents = append(reclaimedEvents, reclaimedEvent{stage: run.Status, action: newStatus})
 			reclaimed++
 		}
 		return nil
 	})
 	if err != nil {
 		return 0, err
+	}
+	for _, event := range reclaimedEvents {
+		s.recordLeaseReclaimed(event.stage, event.action)
 	}
 	return reclaimed, nil
 }
@@ -1058,6 +1071,27 @@ func replaySkipReason(err error) string {
 	default:
 		return "重放失败"
 	}
+}
+
+// CountBacklog 使用单条 SQL 统计 job_runs 中 PENDING 与 RETRY_WAIT 状态的积压记录数。
+//
+// 仅用于 /metrics 抓取时的实时观测，调用方负责通过 context 控制查询超时。
+func (s *Store) CountBacklog(ctx context.Context) (BacklogCounts, error) {
+	if s == nil || s.pool == nil {
+		return BacklogCounts{}, errors.New("scheduler: 存储未初始化")
+	}
+	var counts BacklogCounts
+	err := s.pool.QueryRow(ctx, `
+SELECT
+  COUNT(*) FILTER (WHERE status = 'PENDING') AS pending_count,
+  COUNT(*) FILTER (WHERE status = 'RETRY_WAIT') AS retry_wait_count
+FROM job_runs
+WHERE status IN ('PENDING', 'RETRY_WAIT')
+`).Scan(&counts.Pending, &counts.RetryWait)
+	if err != nil {
+		return BacklogCounts{}, fmt.Errorf("scheduler: 统计待调度积压数失败: %w", err)
+	}
+	return counts, nil
 }
 
 // GetRunByRunID 按 run_id 查询单条执行记录。

@@ -68,3 +68,22 @@ func NewClient(pool *pgxpool.Pool, cfg Config) (*river.Client[pgx.Tx], error) {
 func NewInsertOnlyClient(pool *pgxpool.Pool, logger *slog.Logger) (*river.Client[pgx.Tx], error) {
 	return NewClient(pool, Config{Logger: logger})
 }
+
+// CountPendingJobs 统计 river_job 表中待处理状态（available / retryable / scheduled）的任务积压数。
+//
+// 仅用于 /metrics 抓取时的实时观测，调用方负责通过 context 控制查询超时。
+func CountPendingJobs(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+	if pool == nil {
+		return 0, errors.New("queue: 数据库连接池不能为空")
+	}
+	var count int64
+	err := pool.QueryRow(ctx, `
+SELECT COUNT(*)
+FROM river_job
+WHERE state IN ('available', 'retryable', 'scheduled')
+`).Scan(&count)
+	if err != nil {
+		return 0, errors.New("queue: 统计 River 待处理任务积压失败")
+	}
+	return count, nil
+}

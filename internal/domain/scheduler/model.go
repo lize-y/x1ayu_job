@@ -367,3 +367,20 @@ type BatchReplayResult struct {
 	// Skipped 为未重放记录及原因列表。
 	Skipped []ReplaySkip
 }
+
+// BacklogCounts 表示 /metrics 实时采集所需的待调度积压计数。
+type BacklogCounts struct {
+	// Pending 为 job_runs 中 PENDING 状态记录数。
+	Pending int64
+	// RetryWait 为 job_runs 中 RETRY_WAIT 状态记录数。
+	RetryWait int64
+}
+
+// MetricsRecorder 为调度领域按消费端定义的最小指标记录接口。
+// 生产环境由 internal/platform/metrics.Recorder 实现，单测可注入替身或传 nil 表示不采集。
+type MetricsRecorder interface {
+	// ObserveDispatch 记录一次 HTTP 投递的最终状态、HTTP 状态码与耗时。
+	ObserveDispatch(status string, httpStatus int, duration time.Duration)
+	// IncLeaseReclaimed 记录一次租约回收的原始阶段与目标动作。
+	IncLeaseReclaimed(stage, action string)
+}
