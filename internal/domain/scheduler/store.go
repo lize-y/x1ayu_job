@@ -1002,12 +1002,14 @@ WHERE run_id = $1
 }
 
 // MarkAccepted 将异步受理的 DISPATCHING 记录推进为 ACCEPTED，并写入回调令牌哈希与受理租约。
-func (s *Store) MarkAccepted(ctx context.Context, runID string, attempt, httpStatus int, callbackTokenHash string, leaseUntil time.Time) error {
+//
+// 租约到期时间统一在 PostgreSQL 侧以 NOW() + make_interval(secs => $5) 计算，避免多节点时钟偏移。
+func (s *Store) MarkAccepted(ctx context.Context, runID string, attempt, httpStatus int, callbackTokenHash string, leaseTTL time.Duration) error {
 	if s == nil || s.pool == nil {
 		return errors.New("scheduler: 存储未初始化")
 	}
-	if leaseUntil.IsZero() {
-		return errors.New("scheduler: ACCEPTED 租约到期时间不能为空")
+	if leaseTTL <= 0 {
+		return errors.New("scheduler: ACCEPTED 租约时长必须大于 0")
 	}
 	tag, err := s.pool.Exec(ctx, `
 UPDATE job_runs
@@ -1015,23 +1017,25 @@ SET status = 'ACCEPTED',
     last_http_status = $3,
     last_error = '',
     callback_token_hash = $4,
-    lease_until = $5,
+    lease_until = NOW() + make_interval(secs => $5),
     finished_at = NULL,
     updated_at = NOW()
 WHERE run_id = $1
   AND attempt = $2
   AND status = 'DISPATCHING'
-`, runID, attempt, httpStatus, callbackTokenHash, leaseUntil.UTC())
+`, runID, attempt, httpStatus, callbackTokenHash, leaseTTL.Seconds())
 	return ensureStateUpdated(tag, err, "推进异步受理状态")
 }
 
-// ScheduleRetry 将 DISPATCHING 记录按退避时间转入 RETRY_WAIT，等待下一次抢占。
-func (s *Store) ScheduleRetry(ctx context.Context, runID string, attempt, httpStatus int, lastError string, nextRunAt time.Time) error {
+// ScheduleRetry 将 DISPATCHING 记录按退避时长转入 RETRY_WAIT，等待下一次抢占。
+//
+// 下次运行时间统一在 PostgreSQL 侧以 NOW() + make_interval(secs => $5) 计算，避免多节点时钟偏移。
+func (s *Store) ScheduleRetry(ctx context.Context, runID string, attempt, httpStatus int, lastError string, retryDelay time.Duration) error {
 	if s == nil || s.pool == nil {
 		return errors.New("scheduler: 存储未初始化")
 	}
-	if nextRunAt.IsZero() {
-		return errors.New("scheduler: 重试时间不能为空")
+	if retryDelay < 0 {
+		retryDelay = 0
 	}
 	errorMessage := truncateUTF8(lastError, MaxErrorBytes)
 	tag, err := s.pool.Exec(ctx, `
@@ -1039,13 +1043,13 @@ UPDATE job_runs
 SET status = 'RETRY_WAIT',
     last_http_status = NULLIF($3, 0),
     last_error = $4,
-    next_run_at = $5,
+    next_run_at = NOW() + make_interval(secs => $5),
     lease_until = NULL,
     updated_at = NOW()
 WHERE run_id = $1
   AND attempt = $2
   AND status = 'DISPATCHING'
-`, runID, attempt, httpStatus, errorMessage, nextRunAt.UTC())
+`, runID, attempt, httpStatus, errorMessage, retryDelay.Seconds())
 	return ensureStateUpdated(tag, err, "推进重试状态")
 }
 
@@ -1178,7 +1182,7 @@ FOR UPDATE
 		attemptOutcome := AttemptOutcomeSucceeded
 		newStatus := RunStatusSucceeded
 		var finishedAtArg *time.Time
-		var nextRunAtArg *time.Time
+		var retryDelaySec *float64
 
 		if p.Status == contract.CallbackStatusFailed {
 			errorMessage = callbackText(p.Message, p.Code)
@@ -1188,10 +1192,13 @@ FOR UPDATE
 			}
 			if retryable && run.Attempt < run.MaxRetries {
 				delay := p.Backoff.Delay(run.Attempt)
-				nextRunAt := finishedAt.Add(delay)
+				if delay < 0 {
+					delay = 0
+				}
+				sec := delay.Seconds()
 				newStatus = RunStatusRetryWait
 				attemptOutcome = AttemptOutcomeRetryableErr
-				nextRunAtArg = &nextRunAt
+				retryDelaySec = &sec
 			} else {
 				finished := finishedAt
 				newStatus = RunStatusDead
@@ -1208,7 +1215,7 @@ FOR UPDATE
 UPDATE job_runs
 SET status = $4,
     last_error = $5,
-    next_run_at = COALESCE($6, next_run_at),
+    next_run_at = CASE WHEN $6::double precision IS NOT NULL THEN NOW() + make_interval(secs => $6) ELSE next_run_at END,
     lease_until = NULL,
     finished_at = $7,
     updated_at = NOW()
@@ -1218,7 +1225,7 @@ WHERE run_id = $1
   AND status = 'ACCEPTED'
 RETURNING run_id
 `, run.RunID, p.ProjectID, p.Attempt, newStatus,
-			truncateUTF8(errorMessage, MaxErrorBytes), timePtrArg(nextRunAtArg), timePtrArg(finishedAtArg),
+			truncateUTF8(errorMessage, MaxErrorBytes), retryDelaySec, timePtrArg(finishedAtArg),
 		).Scan(&updatedRunID)
 		if updateErr != nil {
 			if errors.Is(updateErr, pgx.ErrNoRows) {
@@ -1335,16 +1342,19 @@ FOR UPDATE SKIP LOCKED
 		for i := range expired {
 			run := expired[i]
 			var (
-				newStatus   string
-				nextRunAt   *time.Time
-				finishedAt  *time.Time
-				errorReason string
+				newStatus     string
+				retryDelaySec *float64
+				finishedAt    *time.Time
+				errorReason   string
 			)
 			if run.Attempt < run.MaxRetries {
 				delay := policy.Delay(run.Attempt)
-				next := now.Add(delay)
+				if delay < 0 {
+					delay = 0
+				}
+				sec := delay.Seconds()
 				newStatus = RunStatusRetryWait
-				nextRunAt = &next
+				retryDelaySec = &sec
 				errorReason = fmt.Sprintf("租约超时回收（%s）", run.Status)
 			} else {
 				finish := now
@@ -1357,7 +1367,7 @@ FOR UPDATE SKIP LOCKED
 			updateErr := tx.QueryRow(ctx, `
 UPDATE job_runs
 SET status = $2,
-    next_run_at = COALESCE($3, next_run_at),
+    next_run_at = CASE WHEN $3::double precision IS NOT NULL THEN NOW() + make_interval(secs => $3) ELSE next_run_at END,
     lease_until = NULL,
     last_error = $4,
     finished_at = $5,
@@ -1367,7 +1377,7 @@ WHERE id = $1
   AND lease_until IS NOT NULL
   AND lease_until <= NOW()
 RETURNING id
-`, run.ID, newStatus, timePtrArg(nextRunAt),
+`, run.ID, newStatus, retryDelaySec,
 				truncateUTF8(errorReason, MaxErrorBytes), timePtrArg(finishedAt), run.Status,
 			).Scan(&updatedID)
 			if updateErr != nil {

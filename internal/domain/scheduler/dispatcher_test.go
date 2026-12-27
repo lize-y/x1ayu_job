@@ -45,7 +45,7 @@ type acceptedCall struct {
 	Attempt           int
 	HTTPStatus        int
 	CallbackTokenHash string
-	LeaseUntil        time.Time
+	LeaseTTL          time.Duration
 }
 
 type retryCall struct {
@@ -53,7 +53,7 @@ type retryCall struct {
 	Attempt    int
 	HTTPStatus int
 	LastError  string
-	NextRunAt  time.Time
+	RetryDelay time.Duration
 }
 
 type deadCall struct {
@@ -128,22 +128,22 @@ func (f *fakeDispatchStore) CompleteSyncSuccess(_ context.Context, runID string,
 	return nil
 }
 
-func (f *fakeDispatchStore) MarkAccepted(_ context.Context, runID string, attempt, httpStatus int, callbackTokenHash string, leaseUntil time.Time) error {
+func (f *fakeDispatchStore) MarkAccepted(_ context.Context, runID string, attempt, httpStatus int, callbackTokenHash string, leaseTTL time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.acceptedCalls = append(f.acceptedCalls, acceptedCall{
 		RunID: runID, Attempt: attempt, HTTPStatus: httpStatus,
-		CallbackTokenHash: callbackTokenHash, LeaseUntil: leaseUntil,
+		CallbackTokenHash: callbackTokenHash, LeaseTTL: leaseTTL,
 	})
 	return nil
 }
 
-func (f *fakeDispatchStore) ScheduleRetry(_ context.Context, runID string, attempt, httpStatus int, lastError string, nextRunAt time.Time) error {
+func (f *fakeDispatchStore) ScheduleRetry(_ context.Context, runID string, attempt, httpStatus int, lastError string, retryDelay time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.retryCalls = append(f.retryCalls, retryCall{
 		RunID: runID, Attempt: attempt, HTTPStatus: httpStatus,
-		LastError: lastError, NextRunAt: nextRunAt,
+		LastError: lastError, RetryDelay: retryDelay,
 	})
 	return nil
 }
@@ -466,8 +466,8 @@ func TestDispatcherAsyncAccepted202(t *testing.T) {
 	if acc.CallbackTokenHash != HashCallbackToken(callbackToken) || acc.CallbackTokenHash == callbackToken {
 		t.Fatalf("回调令牌必须仅保存 SHA-256 哈希")
 	}
-	if !acc.LeaseUntil.Equal(testNow().Add(30 * time.Second)) {
-		t.Fatalf("ACCEPTED 租约到期 = %v, want %v", acc.LeaseUntil, testNow().Add(30*time.Second))
+	if acc.LeaseTTL != 30*time.Second {
+		t.Fatalf("ACCEPTED 租约时长 = %v, want %v", acc.LeaseTTL, 30*time.Second)
 	}
 
 	logs := logBuf.String()
@@ -613,10 +613,9 @@ func TestDispatcherStatusMachineBranches(t *testing.T) {
 					len(syncs), len(accepted), len(retries), len(dead))
 			}
 			if tt.wantRetry == 1 {
-				wantNext := testNow().Add(tt.wantRetryDelay)
-				if !retries[0].NextRunAt.Equal(wantNext) || retries[0].HTTPStatus != tt.status ||
+				if retries[0].RetryDelay != tt.wantRetryDelay || retries[0].HTTPStatus != tt.status ||
 					retries[0].LastError != "http status "+strconv.Itoa(tt.status) {
-					t.Fatalf("重试推进异常: %+v, want next=%v", retries[0], wantNext)
+					t.Fatalf("重试推进异常: %+v, want delay=%v", retries[0], tt.wantRetryDelay)
 				}
 			}
 			if tt.wantDead == 1 {
@@ -657,8 +656,8 @@ func TestDispatcherTimeoutBudgetAndRetry(t *testing.T) {
 	if len(syncs) != 0 || len(accepted) != 0 || len(retries) != 1 || len(dead) != 0 {
 		t.Fatalf("超时后应安排重试: sync=%v accepted=%v retry=%v dead=%v", syncs, accepted, retries, dead)
 	}
-	if !retries[0].NextRunAt.Equal(testNow().Add(time.Second)) {
-		t.Fatalf("超时重试时间 = %v, want %v", retries[0].NextRunAt, testNow().Add(time.Second))
+	if retries[0].RetryDelay != time.Second {
+		t.Fatalf("超时重试延迟 = %v, want %v", retries[0].RetryDelay, time.Second)
 	}
 }
 

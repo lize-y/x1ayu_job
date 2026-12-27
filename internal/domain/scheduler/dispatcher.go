@@ -25,8 +25,8 @@ type DispatchStore interface {
 	GetJobDefinition(ctx context.Context, projectID, jobKey string) (JobDefinition, error)
 	RecordAttempt(ctx context.Context, rec AttemptRecord) error
 	CompleteSyncSuccess(ctx context.Context, runID string, attempt, httpStatus int, finishedAt time.Time) error
-	MarkAccepted(ctx context.Context, runID string, attempt, httpStatus int, callbackTokenHash string, leaseUntil time.Time) error
-	ScheduleRetry(ctx context.Context, runID string, attempt, httpStatus int, lastError string, nextRunAt time.Time) error
+	MarkAccepted(ctx context.Context, runID string, attempt, httpStatus int, callbackTokenHash string, leaseTTL time.Duration) error
+	ScheduleRetry(ctx context.Context, runID string, attempt, httpStatus int, lastError string, retryDelay time.Duration) error
 	MarkDead(ctx context.Context, runID string, attempt, httpStatus int, lastError string, finishedAt time.Time) error
 }
 
@@ -324,12 +324,15 @@ func (d *Dispatcher) Dispatch(ctx context.Context, run ClaimedRun) error {
 		if acceptedTTL <= 0 {
 			acceptedTTL = DefaultAcceptedLeaseTTL
 		}
-		leaseUntil := finishedAt.Add(acceptedTTL)
-		if err := d.store.MarkAccepted(ctx, run.RunID, run.Attempt, resp.StatusCode, callbackTokenHash, leaseUntil); err != nil {
+		if err := d.store.MarkAccepted(ctx, run.RunID, run.Attempt, resp.StatusCode, callbackTokenHash, acceptedTTL); err != nil {
 			log.ErrorContext(ctx, "推进异步受理状态失败", slog.Int("http_status", resp.StatusCode), slog.String("error", err.Error()))
 			return err
 		}
-		log.InfoContext(ctx, "异步任务已受理，等待业务回调", slog.Int("http_status", resp.StatusCode), slog.Int64("duration_ms", durationMS))
+		log.InfoContext(ctx, "异步任务已受理，等待业务回调",
+			slog.Int("http_status", resp.StatusCode),
+			slog.Duration("accepted_lease_ttl", acceptedTTL),
+			slog.Int64("duration_ms", durationMS),
+		)
 		return nil
 	case contract.StatusRateLimited:
 		retryAfter := strings.TrimSpace(resp.Header.Get(contract.HeaderRetryAfter))
@@ -353,15 +356,13 @@ func (d *Dispatcher) handleRetryableFailure(
 ) error {
 	if run.Attempt < run.MaxRetries {
 		delay := NextRetryDelay(run.Attempt, d.backoff, retryAfter, finishedAt)
-		nextRunAt := finishedAt.Add(delay)
-		if err := d.store.ScheduleRetry(ctx, run.RunID, run.Attempt, httpStatus, errorMessage, nextRunAt); err != nil {
+		if err := d.store.ScheduleRetry(ctx, run.RunID, run.Attempt, httpStatus, errorMessage, delay); err != nil {
 			log.ErrorContext(ctx, "安排退避重试失败", slog.Int("http_status", httpStatus), slog.String("error", err.Error()))
 			return err
 		}
 		log.WarnContext(ctx, "投递失败，已安排退避重试",
 			slog.Int("http_status", httpStatus),
 			slog.Duration("retry_delay", delay),
-			slog.Time("next_run_at", nextRunAt),
 		)
 		return nil
 	}

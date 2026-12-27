@@ -211,7 +211,7 @@ func TestStoreIntegrationApplyCallbackStateMachine(t *testing.T) {
 			t.Fatalf("抢占执行记录失败: len=%d err=%v", len(claimed), err)
 		}
 		if err := store.MarkAccepted(ctx, claimed[0].RunID, claimed[0].Attempt, 202,
-			HashCallbackToken(token), time.Now().UTC().Add(time.Minute)); err != nil {
+			HashCallbackToken(token), time.Minute); err != nil {
 			t.Fatalf("推进 ACCEPTED 失败: %v", err)
 		}
 		return claimed[0].RunID, claimed[0].Attempt
@@ -333,7 +333,7 @@ func TestStoreIntegrationApplyCallbackStateMachine(t *testing.T) {
 		run, err := store.GetRunByRunID(ctx, runID)
 		if err != nil || run.Status != RunStatusRetryWait || run.LeaseUntil != nil || run.Attempt != attempt ||
 			run.FinishedAt != nil || run.LastError != "temporary failure" ||
-			!run.NextRunAt.UTC().Equal(finishedAt.Add(time.Second)) {
+			run.NextRunAt.IsZero() {
 			t.Fatalf("RETRY_WAIT 状态字段异常: %+v err=%v", run, err)
 		}
 		attempts, err := store.ListAttemptsByRunID(ctx, runID)
@@ -342,13 +342,17 @@ func TestStoreIntegrationApplyCallbackStateMachine(t *testing.T) {
 			t.Fatalf("可重试失败投递明细异常: attempts=%+v err=%v", attempts, err)
 		}
 
+		// 将 next_run_at 拨回过去，模拟退避到期后被再次抢占。
+		if _, execErr := pool.Exec(ctx, `UPDATE job_runs SET next_run_at = NOW() - INTERVAL '1 second' WHERE run_id = $1`, runID); execErr != nil {
+			t.Fatalf("调整重试到期时间失败: %v", execErr)
+		}
 		claimed, err := store.ClaimDueRuns(ctx, 1, 5*time.Second)
 		if err != nil || len(claimed) != 1 || claimed[0].RunID != runID || claimed[0].Attempt != attempt+1 {
 			t.Fatalf("重试抢占异常: claimed=%+v err=%v", claimed, err)
 		}
 		// 保持同一令牌哈希进入新 attempt 的 ACCEPTED，验证仅凭 attempt 守卫拦截旧回调。
 		if markErr := store.MarkAccepted(ctx, runID, claimed[0].Attempt, 202,
-			HashCallbackToken(token), time.Now().UTC().Add(time.Minute)); markErr != nil {
+			HashCallbackToken(token), time.Minute); markErr != nil {
 			t.Fatalf("重新推进 ACCEPTED 失败: %v", markErr)
 		}
 		stale, err := store.ApplyCallback(ctx, CallbackParams{
@@ -497,21 +501,27 @@ WHERE run_id = $1
 	createDef("reclaim-accepted-retry", 3)
 	accRetry := createClaimedRun("reclaim-accepted-retry")
 	if err := store.MarkAccepted(ctx, accRetry.RunID, accRetry.Attempt, 202,
-		HashCallbackToken("token-retry"), time.Now().UTC().Add(-time.Second)); err != nil {
+		HashCallbackToken("token-retry"), time.Minute); err != nil {
 		t.Fatalf("推进 ACCEPTED 失败: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE job_runs SET lease_until = NOW() - INTERVAL '1 second' WHERE run_id = $1`, accRetry.RunID); err != nil {
+		t.Fatalf("模拟 ACCEPTED 租约过期失败: %v", err)
 	}
 
 	createDef("reclaim-accepted-dead", 1)
 	accDead := createClaimedRun("reclaim-accepted-dead")
 	if err := store.MarkAccepted(ctx, accDead.RunID, accDead.Attempt, 202,
-		HashCallbackToken("token-dead"), time.Now().UTC().Add(-time.Second)); err != nil {
+		HashCallbackToken("token-dead"), time.Minute); err != nil {
 		t.Fatalf("推进 ACCEPTED 失败: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE job_runs SET lease_until = NOW() - INTERVAL '1 second' WHERE run_id = $1`, accDead.RunID); err != nil {
+		t.Fatalf("模拟 ACCEPTED 租约过期失败: %v", err)
 	}
 
 	createDef("reclaim-not-expired", 3)
 	notExpired := createClaimedRun("reclaim-not-expired")
 	if err := store.MarkAccepted(ctx, notExpired.RunID, notExpired.Attempt, 202,
-		HashCallbackToken("token-future"), time.Now().UTC().Add(time.Hour)); err != nil {
+		HashCallbackToken("token-future"), time.Hour); err != nil {
 		t.Fatalf("推进 ACCEPTED 失败: %v", err)
 	}
 

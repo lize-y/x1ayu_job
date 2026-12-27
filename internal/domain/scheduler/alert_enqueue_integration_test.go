@@ -181,7 +181,7 @@ func TestAlertEnqueueAtomicWithStateTransitions(t *testing.T) {
 
 	cbRun := fixture.createClaimedRun(t, "callback-dead-job", true, 1)
 	if err := fixture.store.MarkAccepted(ctx, cbRun.RunID, cbRun.Attempt, 202,
-		scheduler.HashCallbackToken("cb-token"), time.Now().UTC().Add(time.Minute)); err != nil {
+		scheduler.HashCallbackToken("cb-token"), time.Minute); err != nil {
 		t.Fatalf("推进 ACCEPTED 失败: %v", err)
 	}
 	retryable := false
@@ -214,13 +214,19 @@ func TestAlertEnqueueOnReclaimDeadAndLeaseExpired(t *testing.T) {
 
 	retryRun := fixture.createClaimedRun(t, "reclaim-lease-retry", true, 3)
 	if err := fixture.store.MarkAccepted(ctx, retryRun.RunID, retryRun.Attempt, 202,
-		scheduler.HashCallbackToken("retry-token"), time.Now().UTC().Add(-time.Second)); err != nil {
+		scheduler.HashCallbackToken("retry-token"), time.Minute); err != nil {
 		t.Fatalf("推进 ACCEPTED 失败: %v", err)
+	}
+	if _, err := fixture.pool.Exec(ctx, `UPDATE job_runs SET lease_until = NOW() - INTERVAL '1 second' WHERE run_id = $1`, retryRun.RunID); err != nil {
+		t.Fatalf("模拟租约过期失败: %v", err)
 	}
 	deadRun := fixture.createClaimedRun(t, "reclaim-lease-dead", true, 1)
 	if err := fixture.store.MarkAccepted(ctx, deadRun.RunID, deadRun.Attempt, 202,
-		scheduler.HashCallbackToken("dead-token"), time.Now().UTC().Add(-time.Second)); err != nil {
+		scheduler.HashCallbackToken("dead-token"), time.Minute); err != nil {
 		t.Fatalf("推进 ACCEPTED 失败: %v", err)
+	}
+	if _, err := fixture.pool.Exec(ctx, `UPDATE job_runs SET lease_until = NOW() - INTERVAL '1 second' WHERE run_id = $1`, deadRun.RunID); err != nil {
+		t.Fatalf("模拟租约过期失败: %v", err)
 	}
 
 	if _, err := fixture.store.ReclaimExpiredLeasesWithPolicy(ctx, 100,
@@ -265,7 +271,7 @@ func TestAlertEnqueueFailureRollsBackStateTransition(t *testing.T) {
 
 	cbRun := fixture.createClaimedRun(t, "rollback-callback-dead", true, 1)
 	if markErr := fixture.store.MarkAccepted(ctx, cbRun.RunID, cbRun.Attempt, 202,
-		scheduler.HashCallbackToken("rollback-token"), time.Now().UTC().Add(time.Minute)); markErr != nil {
+		scheduler.HashCallbackToken("rollback-token"), time.Minute); markErr != nil {
 		t.Fatalf("推进 ACCEPTED 失败: %v", markErr)
 	}
 	retryable := false
