@@ -188,7 +188,6 @@ func run() error {
 		authSvc := httpadmin.NewSessionAPI(authService)
 		userSvc := auth.NewUserService(authStore, auditLogger)
 		roleSvc := auth.NewRoleService(authStore, auditLogger)
-		menuSvc := auth.NewMenuService(authStore, auditLogger)
 
 		ipAllowStore, ipAllowErr := ipallow.NewStore(ipallow.StoreConfig{
 			Pool:           pool,
@@ -204,7 +203,7 @@ func run() error {
 		if renderErr != nil {
 			return renderErr
 		}
-		handler := httpadmin.NewHandler(authSvc, userSvc, roleSvc, menuSvc, schedulerStore, schedulerStore, schedulerStore, auditLogger, renderer)
+		handler := httpadmin.NewHandler(authSvc, userSvc, roleSvc, schedulerStore, schedulerStore, schedulerStore, auditLogger, renderer)
 		handler.SetAlerts(alertStore)
 		handler.SetIPAllowlist(ipAllowStore)
 

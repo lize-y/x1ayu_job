@@ -85,7 +85,7 @@ func newAuditTestRouter(t *testing.T, authSvc *fakeAuthAPI, auditSvc *fakeAuditQ
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
-	handler := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, auditSvc, renderer)
+	handler := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, auditSvc, renderer)
 	if alertSvc != nil {
 		handler.WithAlerts(alertSvc)
 	}
@@ -551,57 +551,55 @@ func TestAlertsSubmitCSRFAuditAndTest(t *testing.T) {
 	})
 }
 
-func TestMenusTreeTableAndDialogs(t *testing.T) {
+func TestRolesStaticPermissionCatalogPage(t *testing.T) {
 	t.Parallel()
 
-	parentID := int64(10)
-	menusPage := MenusPage{
-		BasePage: BasePage{Title: "菜单权限", User: auth.SessionUser{ID: 1, Username: "admin"}, CSRFToken: "csrf-ok", Permissions: map[string]bool{perm.MenuRead: true, perm.MenuWrite: true}},
-		Menus: []auth.Menu{
-			{
-				ID: 10, Name: "调度中心", Type: auth.MenuTypeMenu, PermCode: "scheduler:manage",
-				Children: []auth.Menu{
-					{ID: 11, ParentID: &parentID, Name: "接入点管理", Type: auth.MenuTypeMenu, PermCode: perm.EndpointRead, Path: "/endpoints",
-						Children: []auth.Menu{{ID: 12, Name: "创建/编辑接入点", Type: auth.MenuTypeButton, PermCode: perm.EndpointWrite}}},
-				},
-			},
+	rolesPage := RolesPage{
+		BasePage: BasePage{
+			Title:       "角色管理",
+			User:        auth.SessionUser{ID: 1, Username: "admin"},
+			CSRFToken:   "csrf-ok",
+			Permissions: map[string]bool{perm.RoleRead: true, perm.RoleWrite: true},
 		},
+		Roles: []auth.Role{
+			{ID: 1, Code: "super_admin", Name: "超级管理员", Status: auth.StatusActive, Permissions: perm.AllCodes()},
+			{ID: 2, Code: "scheduler_operator", Name: "调度运维", Status: auth.StatusActive, Permissions: []string{perm.UserRead}},
+		},
+		PermGroups: perm.Catalog(),
 	}
 	renderer, err := NewRenderer()
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
 	rec := httptest.NewRecorder()
-	if err := renderer.Render(rec, "menus", "", http.StatusOK, menusPage); err != nil {
-		t.Fatalf("渲染菜单树表格失败: %v", err)
+	if err := renderer.Render(rec, "roles", "", http.StatusOK, rolesPage); err != nil {
+		t.Fatalf("渲染角色管理页面失败: %v", err)
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		`<table class="table tree-table" data-tree-table>`,
-		`<th>菜单 / 按钮层级</th>`,
-		`<th>类型</th>`,
-		`<th>权限码</th>`,
-		`<th>路由路径</th>`,
-		`<th class="col-actions">操作</th>`,
-		`data-tree-id="10" data-tree-parent="" data-tree-depth="0" data-tree-has-children="true"`,
-		`data-tree-id="11" data-tree-parent="10" data-tree-depth="1" data-tree-has-children="true"`,
-		`data-tree-id="12" data-tree-parent="11" data-tree-depth="2"`,
-		`data-tree-toggle="10"`,
-		`data-tree-toggle="11"`,
-		`class="tree-guide"`,
-		`data-tree-toggle-all`,
-		`全部折叠`,
-		`data-open-dialog="menu-create-dialog"`,
-		`data-parent-id="10"`,
-		`<dialog class="modal-dialog" id="menu-create-dialog"`,
-		`hx-post="/menus"`,
+		"<!doctype html>",
+		"调度中心",
+		"系统管理",
+		"查看用户",
+		"查看接入点",
+		"创建、编辑接入点及执行双 Key 密钥轮换",
+		`name="perm_codes" value="user:read" checked>`,
+		`name="perm_codes" value="user:read" checked disabled>`,
+		`name="perm_codes" value="endpoint:read"`,
+		`内置超级管理员自动拥有全部权限`,
+		`hx-post="/roles/2/permissions"`,
+		`action="/roles/2/permissions"`,
+		`id="role-permissions-2"`,
+		`保存权限`,
 	} {
 		if !strings.Contains(body, want) {
-			t.Fatalf("菜单权限页缺少 %q", want)
+			t.Fatalf("角色权限页面缺少 %q", want)
 		}
 	}
-	if strings.Contains(body, "<ul class=\"tree\">") {
-		t.Fatal("菜单权限应升级为标准树形表格，不应再渲染旧 ul 树")
+	for _, notWant := range []string{`menu_ids`, `/menus`, `role-menus`} {
+		if strings.Contains(body, notWant) {
+			t.Fatalf("角色权限页面不应包含 %q", notWant)
+		}
 	}
 }
 
@@ -618,7 +616,6 @@ func TestRefreshAndNewDialogsAcrossPages(t *testing.T) {
 		perms: map[string]bool{
 			perm.UserRead: true, perm.UserWrite: true,
 			perm.RoleRead: true, perm.RoleWrite: true,
-			perm.MenuRead: true, perm.MenuWrite: true,
 			perm.EndpointRead: true, perm.EndpointWrite: true,
 			perm.JobRead: true, perm.JobWrite: true, perm.JobTrigger: true,
 		},
@@ -628,9 +625,11 @@ func TestRefreshAndNewDialogsAcrossPages(t *testing.T) {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
 	userSvc := &fakeUserAPI{users: []auth.User{{ID: 1, Username: "admin", DisplayName: "超级管理员", Status: auth.StatusActive, Roles: []auth.Role{{ID: 1, Code: "super_admin", Name: "超级管理员"}}}}}
-	roleSvc := &fakeRoleAPI{roles: []auth.Role{{ID: 1, Code: "super_admin", Name: "超级管理员", Status: auth.StatusActive, MenuIDs: []int64{1, 2}}}}
-	menuSvc := &fakeMenuAPI{menus: []auth.Menu{{ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: perm.SystemManage}}, trees: []auth.Menu{{ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: perm.SystemManage}}}
-	router := NewHandler(authSvc, userSvc, roleSvc, menuSvc, schedulerSvc, schedulerSvc, schedulerSvc, &fakeAuditAPI{}, renderer).Routes()
+	roleSvc := &fakeRoleAPI{roles: []auth.Role{
+		{ID: 1, Code: "super_admin", Name: "超级管理员", Status: auth.StatusActive, Permissions: perm.AllCodes()},
+		{ID: 2, Code: "scheduler_operator", Name: "调度运维", Status: auth.StatusActive, Permissions: []string{perm.UserRead}},
+	}}
+	router := NewHandler(authSvc, userSvc, roleSvc, schedulerSvc, schedulerSvc, schedulerSvc, &fakeAuditAPI{}, renderer).Routes()
 
 	cases := []struct {
 		path  string
@@ -649,10 +648,14 @@ func TestRefreshAndNewDialogsAcrossPages(t *testing.T) {
 			`<dialog class="modal-dialog" id="role-create-dialog"`,
 			`hx-post="/roles"`,
 			`<th>角色编码</th>`, `<th>名称</th>`, `<th>权限数</th>`, `<th>状态</th>`, `<th class="col-actions">操作</th>`,
-			`id="role-menus-1"`,
+			`id="role-permissions-1"`,
+			`id="role-permissions-2"`,
 			`配置角色权限 · super_admin`,
-			`hx-post="/roles/1/menus"`,
+			`hx-post="/roles/1/permissions"`,
+			`hx-post="/roles/2/permissions"`,
 			`class="perm-tree"`,
+			`name="perm_codes" value="user:read"`,
+			`内置超级管理员自动拥有全部权限`,
 			`保存权限`,
 		}},
 		{path: "/endpoints", wants: []string{

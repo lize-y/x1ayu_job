@@ -20,7 +20,7 @@ func newPrimerTestRouter(t *testing.T, authSvc *fakeAuthAPI, schedulerSvc *fakeS
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
-	return NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, schedulerSvc, schedulerSvc, schedulerSvc, &fakeAuditAPI{}, renderer).Routes()
+	return NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, schedulerSvc, schedulerSvc, schedulerSvc, &fakeAuditAPI{}, renderer).Routes()
 }
 
 func TestPrimerLayoutShellAndThemeLang(t *testing.T) {
@@ -32,7 +32,7 @@ func TestPrimerLayoutShellAndThemeLang(t *testing.T) {
 		allowed: true,
 		perms: map[string]bool{
 			perm.EndpointRead: true, perm.JobRead: true, perm.RunRead: true,
-			perm.UserRead: true, perm.RoleRead: true, perm.MenuRead: true,
+			perm.UserRead: true, perm.RoleRead: true,
 			perm.SystemManage: true, perm.AlertRead: true, perm.AuditRead: true,
 		},
 	}
@@ -73,7 +73,6 @@ func TestPrimerLayoutShellAndThemeLang(t *testing.T) {
 			`href="/runs"`,
 			`href="/users"`,
 			`href="/roles"`,
-			`href="/menus"`,
 			`href="/alerts"`,
 			`href="/audit"`,
 			`action="/logout"`,
@@ -88,6 +87,7 @@ func TestPrimerLayoutShellAndThemeLang(t *testing.T) {
 			`id="theme-toggle"`,
 			`class="sidebar-footer"`,
 			`class="sidebar-user"`,
+			`href="/menus"`,
 		} {
 			if strings.Contains(body, notWant) {
 				t.Fatalf("新版顶栏布局不应再渲染 %q", notWant)
@@ -497,7 +497,7 @@ func TestStaticAssetsServed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
-	router := NewHandler(&fakeAuthAPI{authErr: auth.ErrUnauthorized}, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
+	router := NewHandler(&fakeAuthAPI{authErr: auth.ErrUnauthorized}, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
 
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/static/app.css", http.NoBody)
 	rec := httptest.NewRecorder()

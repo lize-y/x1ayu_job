@@ -59,12 +59,12 @@ type fakeRoleStore struct {
 	createErr          error
 	createResult       Role
 
-	roles      []Role
-	listErr    error
-	assignErr  error
-	assignRole int64
-	assignIDs  []int64
-	assignCall int
+	roles       []Role
+	listErr     error
+	assignErr   error
+	assignRole  int64
+	assignPerms []string
+	assignCall  int
 }
 
 func (f *fakeRoleStore) CreateRole(_ context.Context, code, name, description string) (Role, error) {
@@ -82,37 +82,14 @@ func (f *fakeRoleStore) ListRoles(_ context.Context) ([]Role, error) {
 	return f.roles, f.listErr
 }
 
-func (f *fakeRoleStore) AssignMenus(_ context.Context, roleID int64, menuIDs []int64) error {
+func (f *fakeRoleStore) AssignPermissions(_ context.Context, roleID int64, permCodes []string) error {
 	f.assignCall++
 	if f.assignErr != nil {
 		return f.assignErr
 	}
 	f.assignRole = roleID
-	f.assignIDs = menuIDs
+	f.assignPerms = permCodes
 	return nil
-}
-
-type fakeMenuStore struct {
-	input        MenuInput
-	createCalls  int
-	createErr    error
-	createResult Menu
-
-	menus   []Menu
-	listErr error
-}
-
-func (f *fakeMenuStore) CreateMenu(_ context.Context, input MenuInput) (Menu, error) {
-	f.createCalls++
-	if f.createErr != nil {
-		return Menu{}, f.createErr
-	}
-	f.input = input
-	return f.createResult, nil
-}
-
-func (f *fakeMenuStore) ListMenus(_ context.Context) ([]Menu, error) {
-	return f.menus, f.listErr
 }
 
 func TestUserServiceCreateUserWritesAudit(t *testing.T) {
@@ -253,11 +230,11 @@ func TestRoleServiceCreateAndAssignMenusWriteAudit(t *testing.T) {
 		t.Fatalf("角色创建入参未规范化: %+v", store)
 	}
 
-	if err := svc.AssignMenus(context.Background(), actor, 8, []int64{1, 2, 3}); err != nil {
-		t.Fatalf("AssignMenus 返回错误: %v", err)
+	if err := svc.AssignPermissions(context.Background(), actor, 8, []string{"job:read", "run:read", "job:read"}); err != nil {
+		t.Fatalf("AssignPermissions 返回错误: %v", err)
 	}
-	if store.assignRole != 8 || len(store.assignIDs) != 3 {
-		t.Fatalf("角色权限绑定入参异常: role=%d menus=%v", store.assignRole, store.assignIDs)
+	if store.assignRole != 8 || len(store.assignPerms) != 2 {
+		t.Fatalf("角色权限绑定入参异常: role=%d perms=%v", store.assignRole, store.assignPerms)
 	}
 
 	if len(recorder.entries) != 2 {
@@ -266,8 +243,21 @@ func TestRoleServiceCreateAndAssignMenusWriteAudit(t *testing.T) {
 	if recorder.entries[0].Action != "role.create" || recorder.entries[0].TargetID != "8" {
 		t.Fatalf("角色创建审计异常: %+v", recorder.entries[0])
 	}
-	if recorder.entries[1].Action != "role.assign_menus" || recorder.entries[1].TargetID != "8" {
+	if recorder.entries[1].Action != "role.assign_permissions" || recorder.entries[1].TargetID != "8" {
 		t.Fatalf("角色授权审计异常: %+v", recorder.entries[1])
+	}
+}
+
+func TestRoleServiceAssignPermissionsValidation(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeRoleStore{}
+	svc := NewRoleService(store, &fakeAuditRecorder{})
+	if err := svc.AssignPermissions(context.Background(), Actor{UserID: 1}, 8, []string{"menu:read"}); !errors.Is(err, ErrInvalidPermission) {
+		t.Fatalf("未定义权限码应返回 ErrInvalidPermission，实际=%v", err)
+	}
+	if store.assignCall != 0 {
+		t.Fatal("校验失败时不应调用存储层")
 	}
 }
 
@@ -281,83 +271,5 @@ func TestRoleServiceCreateRoleValidation(t *testing.T) {
 	}
 	if store.createCalls != 0 {
 		t.Fatal("校验失败时不应调用存储层")
-	}
-}
-
-func TestMenuServiceCreateMenuWritesAudit(t *testing.T) {
-	t.Parallel()
-
-	store := &fakeMenuStore{createResult: Menu{ID: 15, Name: "报表", Type: MenuTypeMenu, PermCode: "report:read", Path: "/reports"}}
-	recorder := &fakeAuditRecorder{}
-	svc := NewMenuService(store, recorder)
-
-	menu, err := svc.CreateMenu(context.Background(), Actor{UserID: 1, Username: "admin"}, MenuInput{
-		Name:      " 报表 ",
-		Type:      MenuTypeMenu,
-		PermCode:  " report:read ",
-		Path:      " /reports ",
-		SortOrder: 5,
-	})
-	if err != nil {
-		t.Fatalf("CreateMenu 返回错误: %v", err)
-	}
-	if menu.ID != 15 || store.input.Name != "报表" || store.input.PermCode != "report:read" || store.input.Path != "/reports" {
-		t.Fatalf("菜单创建入参异常: %+v", store.input)
-	}
-	if len(recorder.entries) != 1 || recorder.entries[0].Action != "menu.create" || recorder.entries[0].TargetID != "15" {
-		t.Fatalf("菜单创建审计异常: %+v", recorder.entries)
-	}
-}
-
-func TestMenuServiceCreateMenuValidation(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name  string
-		input MenuInput
-	}{
-		{name: "空名称", input: MenuInput{Name: " ", Type: MenuTypeMenu, PermCode: "x:read", Path: "/x"}},
-		{name: "空权限码", input: MenuInput{Name: "X", Type: MenuTypeMenu, PermCode: "", Path: "/x"}},
-		{name: "非法类型", input: MenuInput{Name: "X", Type: "LINK", PermCode: "x:read", Path: "/x"}},
-		{name: "菜单缺少路径", input: MenuInput{Name: "X", Type: MenuTypeMenu, PermCode: "x:read", Path: ""}},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			store := &fakeMenuStore{}
-			recorder := &fakeAuditRecorder{}
-			svc := NewMenuService(store, recorder)
-			if _, err := svc.CreateMenu(context.Background(), Actor{UserID: 1}, tc.input); err == nil {
-				t.Fatal("非法菜单输入应返回错误")
-			}
-			if store.createCalls != 0 || len(recorder.entries) != 0 {
-				t.Fatal("校验失败时不应写入存储或审计")
-			}
-		})
-	}
-}
-
-func TestMenuServiceListTree(t *testing.T) {
-	t.Parallel()
-
-	parentID := int64(1)
-	store := &fakeMenuStore{menus: []Menu{
-		{ID: 1, Name: "系统管理", Type: MenuTypeMenu, PermCode: "system:manage", Path: "/"},
-		{ID: 2, ParentID: &parentID, Name: "用户管理", Type: MenuTypeMenu, PermCode: "user:read", Path: "/users"},
-		{ID: 3, ParentID: &parentID, Name: "角色管理", Type: MenuTypeMenu, PermCode: "role:read", Path: "/roles"},
-	}}
-	svc := NewMenuService(store, &fakeAuditRecorder{})
-
-	tree, err := svc.ListTree(context.Background())
-	if err != nil {
-		t.Fatalf("ListTree 返回错误: %v", err)
-	}
-	if len(tree) != 1 || tree[0].ID != 1 {
-		t.Fatalf("树形根节点异常: %+v", tree)
-	}
-	if len(tree[0].Children) != 2 || tree[0].Children[0].ID != 2 || tree[0].Children[1].ID != 3 {
-		t.Fatalf("树形子节点异常: %+v", tree[0].Children)
 	}
 }

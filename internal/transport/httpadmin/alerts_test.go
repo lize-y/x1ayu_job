@@ -83,7 +83,7 @@ func newAlertsTestRouter(t *testing.T, authSvc *fakeAuthAPI, alertSvc *fakeAlert
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
 	auditSvc := &fakeAuditAPI{}
-	handler := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, auditSvc, renderer)
+	handler := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, auditSvc, renderer)
 	handler.SetAlerts(alertSvc)
 	return observability.TraceWithLogger(slog.New(slog.NewJSONHandler(io.Discard, nil)), handler.Routes()), auditSvc
 }
@@ -225,7 +225,7 @@ func TestGetAlertsReturnsMaskedView(t *testing.T) {
 			t.Fatalf("NewRenderer 返回错误: %v", err)
 		}
 		passwordAuth := &fakeAuthAPI{session: testSession(), allowed: true}
-		router := NewHandler(passwordAuth, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
+		router := NewHandler(passwordAuth, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/alerts", http.NoBody)
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)

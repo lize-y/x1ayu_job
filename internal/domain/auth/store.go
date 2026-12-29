@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lize-y/x1ayu_job/internal/domain/perm"
 	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 )
 
@@ -33,28 +34,24 @@ JOIN users u ON u.id = s.user_id
 WHERE s.token_hash = $1
 `
 	queryDeleteSession = `DELETE FROM user_sessions WHERE token_hash = $1`
-	queryPermissions   = `
-SELECT DISTINCT m.perm_code
-FROM menus m
-JOIN role_menus rm ON rm.menu_id = m.id
-JOIN user_roles ur ON ur.role_id = rm.role_id
-JOIN roles r ON r.id = ur.role_id
-WHERE ur.user_id = $1
-  AND m.status = 'ACTIVE'
-  AND r.status = 'ACTIVE'
-ORDER BY m.perm_code
+	queryIsSuperAdmin  = `
+SELECT EXISTS (
+  SELECT 1
+  FROM user_roles ur
+  JOIN roles r ON r.id = ur.role_id
+  WHERE ur.user_id = $1
+    AND r.code = $2
+    AND r.status = 'ACTIVE'
+)
 `
-	queryMenusForUser = `
-SELECT DISTINCT m.id, COALESCE(m.parent_id, 0), m.name, m.type, m.perm_code, m.path, m.sort_order, m.status, m.created_at
-FROM menus m
-JOIN role_menus rm ON rm.menu_id = m.id
-JOIN user_roles ur ON ur.role_id = rm.role_id
+	queryPermissions = `
+SELECT DISTINCT rp.perm_code
+FROM role_permissions rp
+JOIN user_roles ur ON ur.role_id = rp.role_id
 JOIN roles r ON r.id = ur.role_id
 WHERE ur.user_id = $1
-  AND m.type = 'MENU'
-  AND m.status = 'ACTIVE'
   AND r.status = 'ACTIVE'
-ORDER BY m.sort_order, m.id
+ORDER BY rp.perm_code
 `
 )
 
@@ -242,11 +239,11 @@ RETURNING id, code, name, description, status, created_at
 	if err != nil {
 		return Role{}, mapPGError("auth: 创建角色失败", err)
 	}
-	role.MenuIDs = []int64{}
+	role.Permissions = []string{}
 	return role, nil
 }
 
-// ListRoles 查询全部角色及其已绑定菜单/按钮 ID。
+// ListRoles 查询全部角色及其已绑定的权限码集合。
 func (s *PGXStore) ListRoles(ctx context.Context) ([]Role, error) {
 	rows, err := s.pool.Query(ctx, `
 SELECT id, code, name, description, status, created_at
@@ -264,7 +261,7 @@ ORDER BY id
 		if err := rows.Scan(&r.ID, &r.Code, &r.Name, &r.Description, &r.Status, &r.CreatedAt); err != nil {
 			return nil, fmt.Errorf("auth: 扫描角色记录失败: %w", err)
 		}
-		r.MenuIDs = []int64{}
+		r.Permissions = []string{}
 		roles = append(roles, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -272,110 +269,40 @@ ORDER BY id
 	}
 
 	for i := range roles {
-		ids, err := listMenuIDsByRoleID(ctx, s.pool, roles[i].ID)
+		if roles[i].Code == SuperAdminRoleCode {
+			roles[i].Permissions = perm.AllCodes()
+			continue
+		}
+		codes, err := listPermCodesByRoleID(ctx, s.pool, roles[i].ID)
 		if err != nil {
 			return nil, err
 		}
-		roles[i].MenuIDs = ids
+		roles[i].Permissions = codes
 	}
 	return roles, nil
 }
 
-// AssignMenus 覆盖式设置指定角色绑定的菜单与按钮权限集合。
-func (s *PGXStore) AssignMenus(ctx context.Context, roleID int64, menuIDs []int64) error {
+// AssignPermissions 覆盖式设置指定角色绑定的静态权限码集合。
+func (s *PGXStore) AssignPermissions(ctx context.Context, roleID int64, permCodes []string) error {
 	return s.withTx(ctx, func(tx pgx.Tx) error {
 		if err := ensureRoleExists(ctx, tx, roleID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM role_menus WHERE role_id = $1`, roleID); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM role_permissions WHERE role_id = $1`, roleID); err != nil {
 			return fmt.Errorf("auth: 清理角色权限失败: %w", err)
 		}
-		if len(menuIDs) == 0 {
+		if len(permCodes) == 0 {
 			return nil
 		}
 		if _, err := tx.Exec(ctx, `
-INSERT INTO role_menus (role_id, menu_id)
-SELECT $1, unnest($2::bigint[])
-ON CONFLICT (role_id, menu_id) DO NOTHING
-`, roleID, menuIDs); err != nil {
+INSERT INTO role_permissions (role_id, perm_code)
+SELECT $1, unnest($2::text[])
+ON CONFLICT (role_id, perm_code) DO NOTHING
+`, roleID, permCodes); err != nil {
 			return mapPGError("auth: 写入角色权限失败", err)
 		}
 		return nil
 	})
-}
-
-// CreateMenu 创建菜单或按钮权限节点。
-func (s *PGXStore) CreateMenu(ctx context.Context, input MenuInput) (Menu, error) {
-	var menu Menu
-	var parentID int64
-	var parentArg any
-	if input.ParentID != nil {
-		parentArg = *input.ParentID
-	}
-	err := s.pool.QueryRow(ctx, `
-INSERT INTO menus (parent_id, name, type, perm_code, path, sort_order, status)
-VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE')
-RETURNING id, COALESCE(parent_id, 0), name, type, perm_code, path, sort_order, status, created_at
-`, parentArg, input.Name, input.Type, input.PermCode, input.Path, input.SortOrder).Scan(
-		&menu.ID,
-		&parentID,
-		&menu.Name,
-		&menu.Type,
-		&menu.PermCode,
-		&menu.Path,
-		&menu.SortOrder,
-		&menu.Status,
-		&menu.CreatedAt,
-	)
-	if err != nil {
-		return Menu{}, mapPGError("auth: 创建菜单权限失败", err)
-	}
-	if parentID > 0 {
-		menu.ParentID = &parentID
-	}
-	menu.Children = []Menu{}
-	return menu, nil
-}
-
-// ListMenus 按排序号查询全部菜单与按钮权限节点（扁平列表）。
-func (s *PGXStore) ListMenus(ctx context.Context) ([]Menu, error) {
-	rows, err := s.pool.Query(ctx, `
-SELECT id, COALESCE(parent_id, 0), name, type, perm_code, path, sort_order, status, created_at
-FROM menus
-ORDER BY sort_order, id
-`)
-	if err != nil {
-		return nil, fmt.Errorf("auth: 查询菜单列表失败: %w", err)
-	}
-	defer rows.Close()
-
-	menus := make([]Menu, 0)
-	for rows.Next() {
-		var menu Menu
-		var parentID int64
-		if err := rows.Scan(
-			&menu.ID,
-			&parentID,
-			&menu.Name,
-			&menu.Type,
-			&menu.PermCode,
-			&menu.Path,
-			&menu.SortOrder,
-			&menu.Status,
-			&menu.CreatedAt,
-		); err != nil {
-			return nil, fmt.Errorf("auth: 扫描菜单记录失败: %w", err)
-		}
-		if parentID > 0 {
-			menu.ParentID = &parentID
-		}
-		menu.Children = []Menu{}
-		menus = append(menus, menu)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("auth: 遍历菜单列表失败: %w", err)
-	}
-	return menus, nil
 }
 
 // CredentialsByUsername 按用户名查询登录凭证；不存在时返回 ErrNotFound。
@@ -429,8 +356,17 @@ func (s *PGXStore) DeleteSessionByTokenHash(ctx context.Context, tokenHash strin
 	return nil
 }
 
-// PermissionsForUser 查询用户通过启用角色绑定的全部权限码（同时覆盖菜单与按钮）。
+// PermissionsForUser 查询用户通过启用角色绑定的全部权限码；
+// 拥有启用状态 super_admin 角色的用户自动拥有系统静态目录内的全部权限。
 func (s *PGXStore) PermissionsForUser(ctx context.Context, userID int64) ([]string, error) {
+	var isSuperAdmin bool
+	if err := s.pool.QueryRow(ctx, queryIsSuperAdmin, userID, SuperAdminRoleCode).Scan(&isSuperAdmin); err != nil {
+		return nil, fmt.Errorf("auth: 校验超级管理员角色失败: %w", err)
+	}
+	if isSuperAdmin {
+		return perm.AllCodes(), nil
+	}
+
 	rows, err := s.pool.Query(ctx, queryPermissions, userID)
 	if err != nil {
 		return nil, fmt.Errorf("auth: 查询用户权限失败: %w", err)
@@ -449,43 +385,6 @@ func (s *PGXStore) PermissionsForUser(ctx context.Context, userID int64) ([]stri
 		return nil, fmt.Errorf("auth: 遍历用户权限失败: %w", err)
 	}
 	return perms, nil
-}
-
-// MenusForUser 查询用户可见的 MENU 类型节点（不含按钮），用于渲染侧边栏导航。
-func (s *PGXStore) MenusForUser(ctx context.Context, userID int64) ([]Menu, error) {
-	rows, err := s.pool.Query(ctx, queryMenusForUser, userID)
-	if err != nil {
-		return nil, fmt.Errorf("auth: 查询用户菜单失败: %w", err)
-	}
-	defer rows.Close()
-
-	menus := make([]Menu, 0)
-	for rows.Next() {
-		var menu Menu
-		var parentID int64
-		if err := rows.Scan(
-			&menu.ID,
-			&parentID,
-			&menu.Name,
-			&menu.Type,
-			&menu.PermCode,
-			&menu.Path,
-			&menu.SortOrder,
-			&menu.Status,
-			&menu.CreatedAt,
-		); err != nil {
-			return nil, fmt.Errorf("auth: 扫描用户菜单失败: %w", err)
-		}
-		if parentID > 0 {
-			menu.ParentID = &parentID
-		}
-		menu.Children = []Menu{}
-		menus = append(menus, menu)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("auth: 遍历用户菜单失败: %w", err)
-	}
-	return menus, nil
 }
 
 type pgxQuerier interface {
@@ -554,7 +453,7 @@ ORDER BY r.id
 		if err := rows.Scan(&r.ID, &r.Code, &r.Name, &r.Description, &r.Status, &r.CreatedAt); err != nil {
 			return nil, fmt.Errorf("auth: 扫描用户角色失败: %w", err)
 		}
-		r.MenuIDs = []int64{}
+		r.Permissions = []string{}
 		roles = append(roles, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -563,25 +462,25 @@ ORDER BY r.id
 	return roles, nil
 }
 
-func listMenuIDsByRoleID(ctx context.Context, q pgxQuerier, roleID int64) ([]int64, error) {
-	rows, err := q.Query(ctx, `SELECT menu_id FROM role_menus WHERE role_id = $1 ORDER BY menu_id`, roleID)
+func listPermCodesByRoleID(ctx context.Context, q pgxQuerier, roleID int64) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT perm_code FROM role_permissions WHERE role_id = $1 ORDER BY perm_code`, roleID)
 	if err != nil {
 		return nil, fmt.Errorf("auth: 查询角色权限失败: %w", err)
 	}
 	defer rows.Close()
 
-	ids := make([]int64, 0)
+	codes := make([]string, 0)
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var code string
+		if err := rows.Scan(&code); err != nil {
 			return nil, fmt.Errorf("auth: 扫描角色权限失败: %w", err)
 		}
-		ids = append(ids, id)
+		codes = append(codes, code)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("auth: 遍历角色权限失败: %w", err)
 	}
-	return ids, nil
+	return codes, nil
 }
 
 func mapPGError(prefix string, err error) error {

@@ -87,11 +87,6 @@ func (d domainSessionAPI) PermissionSet(ctx context.Context, userID int64) (map[
 	return d.svc.PermissionSet(ctx, userID)
 }
 
-// NavMenus 返回用户可见的树形导航菜单。
-func (d domainSessionAPI) NavMenus(ctx context.Context, userID int64) ([]auth.Menu, error) {
-	return d.svc.NavMenus(ctx, userID)
-}
-
 // NewSessionAPI 将领域认证服务适配为管理台处理器依赖的 AuthAPI。
 func NewSessionAPI(svc *auth.Service) AuthAPI {
 	return domainSessionAPI{svc: svc}

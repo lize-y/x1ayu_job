@@ -5,51 +5,8 @@ import (
 	"strings"
 
 	"github.com/lize-y/x1ayu_job/internal/domain/audit"
-	"github.com/lize-y/x1ayu_job/internal/domain/auth"
+	"github.com/lize-y/x1ayu_job/internal/platform/i18n"
 )
-
-// MenuRowView 为菜单权限树形表格的单行视图，携带层级缩进与父子关系信息。
-type MenuRowView struct {
-	ID          int64
-	IDText      string
-	Parent      string
-	Depth       int
-	Name        string
-	Type        string
-	PermCode    string
-	Path        string
-	Status      string
-	HasChildren bool
-	Children    []MenuRowView
-	Permissions map[string]bool
-	Locale      string
-}
-
-// menuRowView 将树形节点递归转换为树形表格行视图。
-func menuRowView(node auth.Menu, depth int, parentID string, perms map[string]bool, locale string) MenuRowView {
-	row := MenuRowView{
-		ID:          node.ID,
-		IDText:      strconv.FormatInt(node.ID, 10),
-		Parent:      parentID,
-		Depth:       depth,
-		Name:        node.Name,
-		Type:        node.Type,
-		PermCode:    node.PermCode,
-		Path:        node.Path,
-		Status:      node.Status,
-		HasChildren: len(node.Children) > 0,
-		Permissions: perms,
-		Locale:      locale,
-	}
-	if len(node.Children) > 0 {
-		row.Children = make([]MenuRowView, 0, len(node.Children))
-		for i := range node.Children {
-			child := node.Children[i]
-			row.Children = append(row.Children, menuRowView(child, depth+1, strconv.FormatInt(node.ID, 10), perms, locale))
-		}
-	}
-	return row
-}
 
 // actionPillClass 将审计动作映射为状态胶囊样式，区分写操作、重放与普通动作。
 func actionPillClass(action string) string {
@@ -68,9 +25,18 @@ func actionPillClass(action string) string {
 	}
 }
 
-// auditActionLabel 返回审计动作的简短展示文案，保留原始动作码以保证可检索性。
-func auditActionLabel(action string) string {
-	return strings.TrimSpace(action)
+// auditActionLabel 返回审计动作的展示文案：优先使用多语言映射，未配置时保留原始动作码以便检索。
+func auditActionLabel(locale, action string) string {
+	trimmed := strings.TrimSpace(action)
+	if trimmed == "" {
+		return ""
+	}
+	key := "audit.action." + trimmed
+	translated := i18n.T(locale, key)
+	if translated == key {
+		return trimmed
+	}
+	return translated
 }
 
 // auditSummaryText 将审计详情 JSONB 压缩为面向用户的单行摘要，避免暴露敏感字段。
@@ -157,8 +123,7 @@ func auditActionOptions() []string {
 		"user.create",
 		"user.assign_roles",
 		"role.create",
-		"role.assign_menus",
-		"menu.create",
+		"role.assign_permissions",
 		"alert.update",
 	}
 }

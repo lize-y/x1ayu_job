@@ -91,7 +91,7 @@ func newSecurityTestRouter(t *testing.T, authSvc *fakeAuthAPI, ipSvc IPAllowlist
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
 	auditSvc := &fakeAuditAPI{}
-	handler := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, auditSvc, renderer)
+	handler := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, auditSvc, renderer)
 	if ipSvc != nil {
 		handler.SetIPAllowlist(ipSvc)
 	}

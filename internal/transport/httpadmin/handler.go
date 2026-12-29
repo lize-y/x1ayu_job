@@ -27,7 +27,6 @@ type AuthAPI interface {
 	Authenticate(ctx context.Context, r *http.Request) (auth.Session, error)
 	HasPermission(ctx context.Context, userID int64, permCode string) (bool, error)
 	PermissionSet(ctx context.Context, userID int64) (map[string]bool, error)
-	NavMenus(ctx context.Context, userID int64) ([]auth.Menu, error)
 }
 
 // UserAPI 为管理台处理器依赖的最小用户管理服务接口。
@@ -41,14 +40,7 @@ type UserAPI interface {
 type RoleAPI interface {
 	CreateRole(ctx context.Context, actor auth.Actor, input auth.RoleInput) (auth.Role, error)
 	ListRoles(ctx context.Context) ([]auth.Role, error)
-	AssignMenus(ctx context.Context, actor auth.Actor, roleID int64, menuIDs []int64) error
-}
-
-// MenuAPI 为管理台处理器依赖的最小菜单权限管理服务接口。
-type MenuAPI interface {
-	CreateMenu(ctx context.Context, actor auth.Actor, input auth.MenuInput) (auth.Menu, error)
-	List(ctx context.Context) ([]auth.Menu, error)
-	ListTree(ctx context.Context) ([]auth.Menu, error)
+	AssignPermissions(ctx context.Context, actor auth.Actor, roleID int64, permCodes []string) error
 }
 
 // EndpointAPI 为管理台处理器依赖的最小接入点管理接口。
@@ -117,7 +109,6 @@ type BasePage struct {
 	User        auth.SessionUser
 	CSRFToken   string
 	Permissions map[string]bool
-	Nav         []auth.Menu
 	Message     string
 	Error       string
 }
@@ -164,7 +155,6 @@ type Handler struct {
 	auth       AuthAPI
 	users      UserAPI
 	roles      RoleAPI
-	menus      MenuAPI
 	endpoints  EndpointAPI
 	jobs       JobAPI
 	runs       RunAPI
@@ -176,12 +166,11 @@ type Handler struct {
 }
 
 // NewHandler 创建管理台处理器，调度侧三个小接口按域分别注入。
-func NewHandler(authSvc AuthAPI, userSvc UserAPI, roleSvc RoleAPI, menuSvc MenuAPI, endpointSvc EndpointAPI, jobSvc JobAPI, runSvc RunAPI, auditSvc AuditAPI, renderer *Renderer) *Handler {
+func NewHandler(authSvc AuthAPI, userSvc UserAPI, roleSvc RoleAPI, endpointSvc EndpointAPI, jobSvc JobAPI, runSvc RunAPI, auditSvc AuditAPI, renderer *Renderer) *Handler {
 	handler := &Handler{
 		auth:      authSvc,
 		users:     userSvc,
 		roles:     roleSvc,
-		menus:     menuSvc,
 		endpoints: endpointSvc,
 		jobs:      jobSvc,
 		runs:      runSvc,
@@ -247,19 +236,14 @@ func (h *Handler) Routes() http.Handler {
 
 	mux.Handle("GET /roles", readGuard(perm.RoleRead, h.handleListRoles))
 	mux.Handle("POST /roles", writeGuard(perm.RoleWrite, h.handleCreateRole))
-	mux.Handle("POST /roles/{id}/menus", writeGuard(perm.RoleWrite, h.handleAssignRoleMenus))
-
-	mux.Handle("GET /menus", readGuard(perm.MenuRead, h.handleListMenus))
-	mux.Handle("POST /menus", writeGuard(perm.MenuWrite, h.handleCreateMenu))
+	mux.Handle("POST /roles/{id}/permissions", writeGuard(perm.RoleWrite, h.handleAssignRolePermissions))
 
 	mux.Handle("GET /api/v1/users", readGuard(perm.UserRead, h.handleListUsers))
 	mux.Handle("POST /api/v1/users", writeGuard(perm.UserWrite, h.handleCreateUser))
 	mux.Handle("POST /api/v1/users/{id}/roles", writeGuard(perm.UserWrite, h.handleAssignUserRoles))
 	mux.Handle("GET /api/v1/roles", readGuard(perm.RoleRead, h.handleListRoles))
 	mux.Handle("POST /api/v1/roles", writeGuard(perm.RoleWrite, h.handleCreateRole))
-	mux.Handle("POST /api/v1/roles/{id}/menus", writeGuard(perm.RoleWrite, h.handleAssignRoleMenus))
-	mux.Handle("GET /api/v1/menus", readGuard(perm.MenuRead, h.handleListMenus))
-	mux.Handle("POST /api/v1/menus", writeGuard(perm.MenuWrite, h.handleCreateMenu))
+	mux.Handle("POST /api/v1/roles/{id}/permissions", writeGuard(perm.RoleWrite, h.handleAssignRolePermissions))
 
 	mux.Handle("GET /endpoints", readGuard(perm.EndpointRead, h.handleListEndpoints))
 	mux.Handle("POST /endpoints", writeGuard(perm.EndpointWrite, h.handleCreateEndpoint))
@@ -525,10 +509,6 @@ func (h *Handler) basePage(r *http.Request, title string) (BasePage, error) {
 	if err != nil {
 		return BasePage{}, fmt.Errorf("admin: 查询当前用户权限失败: %w", err)
 	}
-	nav, err := h.auth.NavMenus(r.Context(), session.User.ID)
-	if err != nil {
-		return BasePage{}, fmt.Errorf("admin: 查询当前用户导航菜单失败: %w", err)
-	}
 	locale := i18n.LocaleFromContext(r.Context())
 	section, activeNav := pageNavMeta(r.URL.Path)
 	return BasePage{
@@ -542,7 +522,6 @@ func (h *Handler) basePage(r *http.Request, title string) (BasePage, error) {
 		User:        session.User,
 		CSRFToken:   session.CSRFToken,
 		Permissions: perms,
-		Nav:         nav,
 	}, nil
 }
 
@@ -561,8 +540,6 @@ func pageNavMeta(path string) (section, activeNav string) {
 		return "系统管理", "users"
 	case strings.HasPrefix(path, "/roles"):
 		return "系统管理", "roles"
-	case strings.HasPrefix(path, "/menus"):
-		return "系统管理", "menus"
 	case strings.HasPrefix(path, "/alerts"):
 		return "系统管理", "alerts"
 	case strings.HasPrefix(path, "/security"):
@@ -672,6 +649,8 @@ func errorMessageFor(err error) (status int, message string) {
 		return http.StatusNotFound, "目标记录不存在"
 	case errors.Is(err, scheduler.ErrStateConflict):
 		return http.StatusConflict, "当前状态不允许执行该操作"
+	case errors.Is(err, auth.ErrInvalidPermission):
+		return http.StatusBadRequest, "包含未定义的权限码"
 	default:
 		return http.StatusBadRequest, "操作失败，请检查输入后重试"
 	}

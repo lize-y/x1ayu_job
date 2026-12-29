@@ -2,19 +2,20 @@ package httpadmin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 
 	"github.com/lize-y/x1ayu_job/internal/domain/auth"
+	"github.com/lize-y/x1ayu_job/internal/domain/perm"
 )
 
 // RolesPage 为角色管理页面视图数据。
 type RolesPage struct {
 	BasePage
-	Roles    []auth.Role
-	Menus    []auth.Menu
-	MenuRows []MenuRowView
+	Roles      []auth.Role
+	PermGroups []perm.Group
 }
 
 func (h *Handler) handleListRoles(w http.ResponseWriter, r *http.Request) {
@@ -67,20 +68,20 @@ func (h *Handler) handleCreateRole(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/roles", http.StatusSeeOther)
 }
 
-func (h *Handler) handleAssignRoleMenus(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleAssignRolePermissions(w http.ResponseWriter, r *http.Request) {
 	roleID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || roleID <= 0 {
 		h.respondRolesError(w, r, http.StatusBadRequest, "角色 ID 不合法")
 		return
 	}
 
-	menuIDs, err := decodeIDList(r, "menu_ids", "menu_ids")
+	permCodes, err := decodeStringList(r, "perm_codes", "perm_codes")
 	if err != nil {
 		h.respondRolesError(w, r, http.StatusBadRequest, "权限参数不合法")
 		return
 	}
 
-	if err := h.roles.AssignMenus(r.Context(), h.actor(r), roleID, menuIDs); err != nil {
+	if err := h.roles.AssignPermissions(r.Context(), h.actor(r), roleID, permCodes); err != nil {
 		h.logError(r.Context(), "分配角色权限失败", err)
 		status, message := errorMessageFor(err)
 		h.respondRolesError(w, r, status, message)
@@ -132,24 +133,11 @@ func (h *Handler) loadRolesPage(r *http.Request, message, errorMessage string) (
 	base.Message = message
 	base.Error = errorMessage
 
-	// 预置菜单树与权限数由存储层维护，页面仅消费树形/扁平查询结果。
 	roles, err := h.roles.ListRoles(r.Context())
 	if err != nil {
 		return RolesPage{}, fmt.Errorf("admin: 查询角色列表失败: %w", err)
 	}
-	menus, err := h.menus.List(r.Context())
-	if err != nil {
-		return RolesPage{}, fmt.Errorf("admin: 查询菜单列表失败: %w", err)
-	}
-	tree, treeErr := h.menus.ListTree(r.Context())
-	menuRows := make([]MenuRowView, 0)
-	if treeErr == nil {
-		for i := range tree {
-			node := tree[i]
-			menuRows = append(menuRows, menuRowView(node, 0, "", base.Permissions, base.Locale))
-		}
-	}
-	return RolesPage{BasePage: base, Roles: roles, Menus: menus, MenuRows: menuRows}, nil
+	return RolesPage{BasePage: base, Roles: roles, PermGroups: perm.Catalog()}, nil
 }
 
 func (h *Handler) renderRolesPage(w http.ResponseWriter, r *http.Request, fragment string, status int, page RolesPage) {
@@ -179,4 +167,23 @@ func decodeRoleInput(r *http.Request) (auth.RoleInput, error) {
 		Name:        r.PostFormValue("name"),
 		Description: r.PostFormValue("description"),
 	}, nil
+}
+
+// decodeStringList 解析表单多选或 JSON 请求体中的字符串列表字段（如权限码集合）。
+func decodeStringList(r *http.Request, formKey, jsonKey string) ([]string, error) {
+	if isJSONContent(r) {
+		var payload map[string][]string
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+		values, ok := payload[jsonKey]
+		if !ok {
+			return nil, errors.New("缺少权限码列表字段")
+		}
+		return values, nil
+	}
+	if err := r.ParseForm(); err != nil {
+		return nil, err
+	}
+	return append([]string(nil), r.PostForm[formKey]...), nil
 }

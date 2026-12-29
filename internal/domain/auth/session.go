@@ -36,10 +36,9 @@ type SessionStore interface {
 	DeleteSessionByTokenHash(ctx context.Context, tokenHash string) error
 }
 
-// PermissionStore 为权限与导航查询依赖的最小持久层接口。
+// PermissionStore 为权限查询依赖的最小持久层接口。
 type PermissionStore interface {
 	PermissionsForUser(ctx context.Context, userID int64) ([]string, error)
-	MenusForUser(ctx context.Context, userID int64) ([]Menu, error)
 }
 
 // AuditRecorder 为管理服务依赖的最小审计记录接口。
@@ -47,7 +46,7 @@ type AuditRecorder interface {
 	Record(ctx context.Context, entry audit.Entry) error
 }
 
-// Service 提供登录、登出、会话鉴权、权限查询与导航菜单查询能力。
+// Service 提供登录、登出、会话鉴权与权限查询能力。
 type Service struct {
 	sessions     SessionStore
 	permissions  PermissionStore
@@ -242,15 +241,6 @@ func (s *Service) PermissionSet(ctx context.Context, userID int64) (map[string]b
 		set[code] = true
 	}
 	return set, nil
-}
-
-// NavMenus 返回用户可见的树形导航菜单（仅 MENU 节点）。
-func (s *Service) NavMenus(ctx context.Context, userID int64) ([]Menu, error) {
-	flat, err := s.permissions.MenusForUser(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	return BuildMenuTree(flat), nil
 }
 
 func (s *Service) randomSecret(nBytes int) (string, error) {

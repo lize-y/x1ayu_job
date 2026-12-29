@@ -291,16 +291,12 @@ func TestServiceLogoutWithoutCookie(t *testing.T) {
 	}
 }
 
-func TestServicePermissionsAndNav(t *testing.T) {
+func TestServicePermissions(t *testing.T) {
 	t.Parallel()
 
 	store := &fakeSessionStore{}
 	permStore := &fakePermissionStore{
 		perms: []string{"user:read", "role:read"},
-		menus: []Menu{
-			{ID: 2, ParentID: int64Ptr(1), Name: "用户管理", Type: MenuTypeMenu, PermCode: "user:read", Path: "/users", SortOrder: 10},
-			{ID: 1, Name: "系统管理", Type: MenuTypeMenu, PermCode: "system:manage", Path: "/", SortOrder: 0},
-		},
 	}
 	svc := NewService(store, permStore, &fakeAuditRecorder{}, SessionConfig{TTL: time.Hour})
 
@@ -320,16 +316,4 @@ func TestServicePermissionsAndNav(t *testing.T) {
 	if len(set) != 2 || !set["user:read"] || !set["role:read"] {
 		t.Fatalf("权限集合异常: %+v", set)
 	}
-
-	nav, err := svc.NavMenus(context.Background(), 1)
-	if err != nil {
-		t.Fatalf("NavMenus 返回错误: %v", err)
-	}
-	if len(nav) != 1 || nav[0].ID != 1 || len(nav[0].Children) != 1 || nav[0].Children[0].ID != 2 {
-		t.Fatalf("导航菜单树异常: %+v", nav)
-	}
-}
-
-func int64Ptr(v int64) *int64 {
-	return &v
 }

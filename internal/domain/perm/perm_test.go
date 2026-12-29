@@ -1,75 +1,45 @@
 package perm
 
-import (
-	"os"
-	"path/filepath"
-	"regexp"
-	"sort"
-	"testing"
-)
+import "testing"
 
-// TestPermConstantsMatchMigrations 校验 perm 包常量与迁移脚本预置的权限码完全一致，
-// 防止新增迁移时遗漏同步常量。
-func TestPermConstantsMatchMigrations(t *testing.T) {
+// TestPermCatalogConsistency 校验静态权限目录无重复、无空值且与 AllCodes / IsValid 保持一致。
+func TestPermCatalogConsistency(t *testing.T) {
 	t.Parallel()
 
-	all := []string{
-		SystemManage, AuditRead,
-		UserRead, UserWrite,
-		RoleRead, RoleWrite,
-		MenuRead, MenuWrite,
-		SchedulerManage, EndpointRead, EndpointWrite,
-		JobRead, JobWrite, JobTrigger,
-		RunRead, RunReplay,
-		AlertRead, AlertWrite,
-		SecurityRead, SecurityWrite,
+	groups := Catalog()
+	if len(groups) == 0 {
+		t.Fatal("静态权限目录不能为空")
 	}
 
-	// 确认无重复取值且与迁移脚本中的预置 perm_code 集合一致。
-	got := make([]string, 0, len(all))
-	seen := make(map[string]struct{}, len(all))
+	seen := make(map[string]struct{})
+	for _, g := range groups {
+		if g.Key == "" || g.Name == "" {
+			t.Fatalf("权限分组元数据不完整: %+v", g)
+		}
+		for _, item := range g.Items {
+			if item.Code == "" || item.Name == "" {
+				t.Fatalf("权限项元数据不完整: %+v", item)
+			}
+			if _, dup := seen[item.Code]; dup {
+				t.Fatalf("静态权限目录存在重复权限码: %q", item.Code)
+			}
+			seen[item.Code] = struct{}{}
+			if !IsValid(item.Code) {
+				t.Fatalf("IsValid 应识别权限码 %q", item.Code)
+			}
+		}
+	}
+
+	all := AllCodes()
+	if len(all) < len(seen) {
+		t.Fatalf("AllCodes 数量(%d)不应少于目录权限项(%d)", len(all), len(seen))
+	}
 	for _, code := range all {
-		if _, dup := seen[code]; dup {
-			t.Fatalf("权限码常量重复: %q", code)
-		}
-		seen[code] = struct{}{}
-		got = append(got, code)
-	}
-	sort.Strings(got)
-
-	migrationsDir := filepath.Join("..", "..", "..", "migrations")
-	files, err := filepath.Glob(filepath.Join(migrationsDir, "*.sql"))
-	if err != nil {
-		t.Fatalf("遍历迁移脚本失败: %v", err)
-	}
-	if len(files) == 0 {
-		t.Fatalf("未找到迁移脚本: %s", migrationsDir)
-	}
-
-	// 匹配所有 'xxx:yyy' 形式的权限码字面量。
-	re := regexp.MustCompile(`'[a-z]+:[a-z]+'`)
-	wantSet := make(map[string]struct{})
-	for _, f := range files {
-		raw, readErr := os.ReadFile(f)
-		if readErr != nil {
-			t.Fatalf("读取迁移脚本 %s 失败: %v", f, readErr)
-		}
-		for _, m := range re.FindAllString(string(raw), -1) {
-			wantSet[m[1:len(m)-1]] = struct{}{}
+		if !IsValid(code) {
+			t.Fatalf("AllCodes 包含未识别权限码 %q", code)
 		}
 	}
-	want := make([]string, 0, len(wantSet))
-	for code := range wantSet {
-		want = append(want, code)
-	}
-	sort.Strings(want)
-
-	if len(got) != len(want) {
-		t.Fatalf("权限码数量不一致: perm=%v migrations=%v", got, want)
-	}
-	for i := range got {
-		if got[i] != want[i] {
-			t.Fatalf("权限码不一致: perm=%v migrations=%v", got, want)
-		}
+	if IsValid("menu:read") || IsValid("unknown:perm") {
+		t.Fatal("已下线或未知权限码不应通过 IsValid 校验")
 	}
 }

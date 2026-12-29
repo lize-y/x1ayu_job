@@ -58,8 +58,6 @@ func (f *fakeSessionStore) DeleteSessionByTokenHash(_ context.Context, tokenHash
 type fakePermissionStore struct {
 	perms    []string
 	permsErr error
-	menus    []Menu
-	menusErr error
 }
 
 func (f *fakePermissionStore) PermissionsForUser(_ context.Context, _ int64) ([]string, error) {
@@ -67,13 +65,6 @@ func (f *fakePermissionStore) PermissionsForUser(_ context.Context, _ int64) ([]
 		return nil, f.permsErr
 	}
 	return f.perms, nil
-}
-
-func (f *fakePermissionStore) MenusForUser(_ context.Context, _ int64) ([]Menu, error) {
-	if f.menusErr != nil {
-		return nil, f.menusErr
-	}
-	return f.menus, nil
 }
 
 type fakeAuditRecorder struct {

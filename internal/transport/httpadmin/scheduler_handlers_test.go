@@ -345,7 +345,7 @@ func newSchedulerTestRouter(t *testing.T, authSvc *fakeAuthAPI, schedulerSvc *fa
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
 	auditSvc := &fakeAuditAPI{}
-	router := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{}, schedulerSvc, schedulerSvc, schedulerSvc, auditSvc, renderer).Routes()
+	router := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, schedulerSvc, schedulerSvc, schedulerSvc, auditSvc, renderer).Routes()
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	return observability.TraceWithLogger(logger, router), auditSvc
 }

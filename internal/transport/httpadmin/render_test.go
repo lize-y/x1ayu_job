@@ -16,14 +16,6 @@ func testBasePage() BasePage {
 		User:        auth.SessionUser{ID: 1, Username: "admin", DisplayName: "系统管理员"},
 		CSRFToken:   "csrf-test-token",
 		Permissions: map[string]bool{perm.UserRead: true, perm.UserWrite: true},
-		Nav: []auth.Menu{
-			{
-				ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: perm.SystemManage, Path: "/",
-				Children: []auth.Menu{
-					{ID: 2, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: perm.UserRead, Path: "/users"},
-				},
-			},
-		},
 	}
 }
 
@@ -129,34 +121,46 @@ func TestRendererFullPageAndHXFragment(t *testing.T) {
 		}
 	})
 
-	t.Run("菜单树局部片段递归渲染", func(t *testing.T) {
+	t.Run("角色静态权限目录片段渲染", func(t *testing.T) {
 		t.Parallel()
 
-		parentID := int64(10)
-		menusPage := MenusPage{
-			BasePage: BasePage{Title: "菜单权限", User: base.User, CSRFToken: base.CSRFToken, Permissions: base.Permissions},
-			Menus: []auth.Menu{
-				{
-					ID: 10, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: perm.SystemManage, Path: "/",
-					Children: []auth.Menu{
-						{ID: 11, ParentID: &parentID, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: perm.UserRead, Path: "/users"},
-						{ID: 12, ParentID: &parentID, Name: "创建用户按钮", Type: auth.MenuTypeButton, PermCode: perm.UserWrite},
-					},
-				},
+		rolesPage := RolesPage{
+			BasePage: BasePage{
+				Title:       "角色管理",
+				User:        base.User,
+				CSRFToken:   base.CSRFToken,
+				Permissions: map[string]bool{perm.RoleRead: true, perm.RoleWrite: true},
 			},
+			Roles: []auth.Role{
+				{ID: 10, Code: "scheduler_operator", Name: "调度运维", Status: auth.StatusActive, Permissions: []string{perm.UserRead}},
+				{ID: 11, Code: "super_admin", Name: "超级管理员", Status: auth.StatusActive, Permissions: perm.AllCodes()},
+			},
+			PermGroups: perm.Catalog(),
 		}
 		rec := httptest.NewRecorder()
-		if err := renderer.Render(rec, "menus", "menus_tree", http.StatusOK, menusPage); err != nil {
-			t.Fatalf("渲染菜单树片段失败: %v", err)
+		if err := renderer.Render(rec, "roles", "roles_table", http.StatusOK, rolesPage); err != nil {
+			t.Fatalf("渲染角色权限片段失败: %v", err)
 		}
 		body := rec.Body.String()
 		if strings.Contains(body, "<!doctype html>") {
-			t.Fatal("菜单树片段不应包含完整文档")
+			t.Fatal("角色权限片段不应包含完整文档")
 		}
-		for _, want := range []string{`id="menus-tree"`, "系统管理", "用户管理", perm.UserWrite, "badge-button"} {
+		for _, want := range []string{
+			`id="roles-table"`,
+			`调度中心`,
+			`系统管理`,
+			`name="perm_codes" value="user:read" checked>`,
+			`name="perm_codes" value="user:read" checked disabled>`,
+			`查看用户`,
+			`查看接入点`,
+			`内置超级管理员自动拥有全部权限`,
+		} {
 			if !strings.Contains(body, want) {
-				t.Fatalf("菜单树片段缺少 %q", want)
+				t.Fatalf("角色权限片段缺少 %q", want)
 			}
+		}
+		if strings.Contains(body, `menu_ids`) || strings.Contains(body, `/menus`) {
+			t.Fatal("角色权限片段不应再引用旧菜单权限")
 		}
 	})
 }

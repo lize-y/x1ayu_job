@@ -3,6 +3,7 @@ package httpadmin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -27,8 +28,6 @@ type fakeAuthAPI struct {
 	hasPermErr  error
 	perms       map[string]bool
 	permErr     error
-	nav         []auth.Menu
-	navErr      error
 	gotPermCode string
 	gotUserID   int64
 
@@ -83,13 +82,6 @@ func (f *fakeAuthAPI) PermissionSet(_ context.Context, _ int64) (map[string]bool
 		return map[string]bool{}, nil
 	}
 	return f.perms, nil
-}
-
-func (f *fakeAuthAPI) NavMenus(_ context.Context, _ int64) ([]auth.Menu, error) {
-	if f.navErr != nil {
-		return nil, f.navErr
-	}
-	return f.nav, nil
 }
 
 type fakeUserAPI struct {
@@ -161,7 +153,8 @@ type fakeRoleAPI struct {
 	assignCalls int
 	assignErr   error
 	assignRole  int64
-	assignIDs   []int64
+	assignPerms []string
+	assignActor auth.Actor
 }
 
 func (f *fakeRoleAPI) CreateRole(_ context.Context, _ auth.Actor, input auth.RoleInput) (auth.Role, error) {
@@ -187,78 +180,12 @@ func (f *fakeRoleAPI) ListRoles(_ context.Context) ([]auth.Role, error) {
 	return result, nil
 }
 
-func (f *fakeRoleAPI) AssignMenus(_ context.Context, _ auth.Actor, roleID int64, menuIDs []int64) error {
+func (f *fakeRoleAPI) AssignPermissions(_ context.Context, actor auth.Actor, roleID int64, permCodes []string) error {
 	f.assignCalls++
 	f.assignRole = roleID
-	f.assignIDs = menuIDs
+	f.assignPerms = permCodes
+	f.assignActor = actor
 	return f.assignErr
-}
-
-type fakeMenuAPI struct {
-	mu          sync.Mutex
-	menus       []auth.Menu
-	listErr     error
-	listCalls   int
-	trees       []auth.Menu
-	treeErr     error
-	treeCalls   int
-	createErr   error
-	createCalls int
-	createInput auth.MenuInput
-	createActor auth.Actor
-	createRes   auth.Menu
-}
-
-func (f *fakeMenuAPI) CreateMenu(_ context.Context, actor auth.Actor, input auth.MenuInput) (auth.Menu, error) {
-	f.createCalls++
-	f.createActor = actor
-	f.createInput = input
-	if f.createErr != nil {
-		return auth.Menu{}, f.createErr
-	}
-	return f.createRes, nil
-}
-
-func (f *fakeMenuAPI) List(_ context.Context) ([]auth.Menu, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.listCalls++
-	if f.listErr != nil {
-		return nil, f.listErr
-	}
-	result := make([]auth.Menu, len(f.menus))
-	copy(result, f.menus)
-	return result, nil
-}
-
-func (f *fakeMenuAPI) ListTree(_ context.Context) ([]auth.Menu, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.treeCalls++
-	if f.treeErr != nil {
-		return nil, f.treeErr
-	}
-	result := make([]auth.Menu, len(f.trees))
-	for i := range f.trees {
-		result[i] = cloneMenu(f.trees[i])
-	}
-	return result, nil
-}
-
-// cloneMenu 深拷贝菜单节点及其子节点，避免模板渲染期间与测试并发写入共享切片。
-func cloneMenu(node auth.Menu) auth.Menu {
-	cloned := node
-	if node.ParentID != nil {
-		parent := *node.ParentID
-		cloned.ParentID = &parent
-	}
-	if len(node.Children) > 0 {
-		cloned.Children = make([]auth.Menu, len(node.Children))
-		for i := range node.Children {
-			cloned.Children[i] = cloneMenu(node.Children[i])
-		}
-	}
-	return cloned
 }
 
 func testSession() auth.Session {
@@ -269,13 +196,13 @@ func testSession() auth.Session {
 	}
 }
 
-func newTestRouter(t *testing.T, authSvc *fakeAuthAPI, userSvc *fakeUserAPI, roleSvc *fakeRoleAPI, menuSvc *fakeMenuAPI) http.Handler {
+func newTestRouter(t *testing.T, authSvc *fakeAuthAPI, userSvc *fakeUserAPI, roleSvc *fakeRoleAPI) http.Handler {
 	t.Helper()
 	renderer, err := NewRenderer()
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
-	return NewHandler(authSvc, userSvc, roleSvc, menuSvc, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
+	return NewHandler(authSvc, userSvc, roleSvc, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
 }
 
 func TestAdminRBACRoutes(t *testing.T) {
@@ -346,7 +273,6 @@ func TestAdminRBACRoutes(t *testing.T) {
 				session: testSession(),
 				allowed: true,
 				perms:   map[string]bool{perm.UserRead: true},
-				nav:     []auth.Menu{{ID: 1, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: perm.UserRead, Path: "/users"}},
 			},
 			method:          http.MethodGet,
 			path:            "/users",
@@ -361,7 +287,6 @@ func TestAdminRBACRoutes(t *testing.T) {
 				session: testSession(),
 				allowed: true,
 				perms:   map[string]bool{perm.UserRead: true},
-				nav:     []auth.Menu{{ID: 1, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: perm.UserRead, Path: "/users"}},
 			},
 			method:          http.MethodGet,
 			path:            "/users",
@@ -399,8 +324,7 @@ func TestAdminRBACRoutes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			userSvc := &fakeUserAPI{users: []auth.User{user}}
 			roleSvc := &fakeRoleAPI{roles: []auth.Role{role}}
-			menuSvc := &fakeMenuAPI{}
-			router := newTestRouter(t, tc.authSvc, userSvc, roleSvc, menuSvc)
+			router := newTestRouter(t, tc.authSvc, userSvc, roleSvc)
 
 			req := httptest.NewRequestWithContext(context.Background(), tc.method, tc.path, http.NoBody)
 			for k, v := range tc.headers {
@@ -446,7 +370,7 @@ func TestAdminWriteRoutesCSRFAndPermissions(t *testing.T) {
 			users: []auth.User{{ID: 42, Username: "newuser", DisplayName: "新用户", Status: auth.StatusActive}},
 		}
 		roleSvc := &fakeRoleAPI{roles: []auth.Role{{ID: 1, Code: "super_admin", Name: "超级管理员"}}}
-		return newTestRouter(t, authSvc, userSvc, roleSvc, &fakeMenuAPI{}), authSvc, userSvc, roleSvc
+		return newTestRouter(t, authSvc, userSvc, roleSvc), authSvc, userSvc, roleSvc
 	}
 
 	t.Run("缺少 CSRF Token 写请求被拦截", func(t *testing.T) {
@@ -641,7 +565,6 @@ func TestAdminCreateUserWritesAuditLog(t *testing.T) {
 		session: testSession(),
 		allowed: true,
 		perms:   map[string]bool{perm.UserRead: true, perm.UserWrite: true},
-		nav:     []auth.Menu{{ID: 1, Name: "用户管理", Type: auth.MenuTypeMenu, PermCode: perm.UserRead, Path: "/users"}},
 	}
 	renderer, err := NewRenderer()
 	if err != nil {
@@ -649,7 +572,7 @@ func TestAdminCreateUserWritesAuditLog(t *testing.T) {
 	}
 	router := observability.TraceWithLogger(
 		slog.New(slog.NewJSONHandler(io.Discard, nil)),
-		NewHandler(authSvc, userSvc, &fakeRoleAPI{}, &fakeMenuAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes(),
+		NewHandler(authSvc, userSvc, &fakeRoleAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes(),
 	)
 
 	form := url.Values{
@@ -692,58 +615,91 @@ func TestAdminCreateUserWritesAuditLog(t *testing.T) {
 	}
 }
 
-func TestAdminMenuCreateHXFragment(t *testing.T) {
+func TestAdminAssignRolePermissions(t *testing.T) {
 	t.Parallel()
 
 	authSvc := &fakeAuthAPI{
 		session: testSession(),
 		allowed: true,
-		perms:   map[string]bool{perm.MenuRead: true, perm.MenuWrite: true},
-		nav:     []auth.Menu{{ID: 1, Name: "菜单权限", Type: auth.MenuTypeMenu, PermCode: perm.MenuRead, Path: "/menus"}},
+		perms:   map[string]bool{perm.RoleRead: true, perm.RoleWrite: true},
 	}
-	created := auth.Menu{ID: 9, Name: "审计按钮", Type: auth.MenuTypeButton, PermCode: perm.AuditRead, SortOrder: 40}
-	menuSvc := &fakeMenuAPI{
-		menus:     []auth.Menu{{ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: perm.SystemManage, Path: "/", SortOrder: 0}},
-		trees:     []auth.Menu{{ID: 1, Name: "系统管理", Type: auth.MenuTypeMenu, PermCode: perm.SystemManage, Path: "/", Children: []auth.Menu{created}}},
-		createRes: created,
-	}
+	roleSvc := &fakeRoleAPI{roles: []auth.Role{{ID: 3, Code: "scheduler_operator", Name: "调度运维", Status: auth.StatusActive}}}
 	renderer, err := NewRenderer()
 	if err != nil {
 		t.Fatalf("NewRenderer 返回错误: %v", err)
 	}
-	router := NewHandler(authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, menuSvc, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
+	router := NewHandler(authSvc, &fakeUserAPI{}, roleSvc, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
 
-	form := url.Values{
-		"_csrf":      {"csrf-ok"},
-		"name":       {"审计按钮"},
-		"type":       {auth.MenuTypeButton},
-		"perm_code":  {perm.AuditRead},
-		"sort_order": {"40"},
-	}
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/menus", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("HX-Request", "true")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("状态码 = %d，期望 200，响应体=%s", rec.Code, rec.Body.String())
-	}
-	body := rec.Body.String()
-	if strings.Contains(body, "<!doctype html>") {
-		t.Fatal("HX 菜单创建应返回局部片段")
-	}
-	for _, want := range []string{`id="menus-tree"`, "审计按钮", perm.AuditRead} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("菜单片段缺少 %q，实际=%s", want, body)
+	t.Run("表单多选提交权限码", func(t *testing.T) {
+		form := url.Values{
+			"_csrf":      {"csrf-ok"},
+			"perm_codes": {perm.UserRead, perm.JobRead, perm.RunReplay},
 		}
-	}
-	if menuSvc.createCalls != 1 || menuSvc.createInput.Name != "审计按钮" || menuSvc.createInput.PermCode != perm.AuditRead || menuSvc.createInput.Type != auth.MenuTypeButton {
-		t.Fatalf("创建菜单入参异常: calls=%d input=%+v", menuSvc.createCalls, menuSvc.createInput)
-	}
-	if menuSvc.createInput.SortOrder != 40 || menuSvc.createInput.ParentID != nil {
-		t.Fatalf("排序号或父节点解析异常: %+v", menuSvc.createInput)
-	}
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/roles/3/permissions", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("HX-Request", "true")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("状态码 = %d，期望 200，响应体=%s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "<!doctype html>") {
+			t.Fatal("HX 权限分配应返回局部片段")
+		}
+		if roleSvc.assignCalls != 1 || roleSvc.assignRole != 3 {
+			t.Fatalf("AssignPermissions 调用异常: calls=%d role=%d", roleSvc.assignCalls, roleSvc.assignRole)
+		}
+		if len(roleSvc.assignPerms) != 3 || roleSvc.assignPerms[0] != perm.UserRead || roleSvc.assignPerms[1] != perm.JobRead || roleSvc.assignPerms[2] != perm.RunReplay {
+			t.Fatalf("权限码解析异常: %v", roleSvc.assignPerms)
+		}
+	})
+
+	t.Run("API JSON 提交权限码", func(t *testing.T) {
+		roleSvc.assignCalls = 0
+		body := `{"perm_codes":["role:read","audit:read"]}`
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/roles/3/permissions", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("状态码 = %d，期望 200，响应体=%s", rec.Code, rec.Body.String())
+		}
+		if roleSvc.assignCalls != 1 || len(roleSvc.assignPerms) != 2 || roleSvc.assignPerms[0] != "role:read" || roleSvc.assignPerms[1] != "audit:read" {
+			t.Fatalf("JSON 权限码解析异常: calls=%d perms=%v", roleSvc.assignCalls, roleSvc.assignPerms)
+		}
+	})
+
+	t.Run("非法权限码返回 400", func(t *testing.T) {
+		badSvc := &fakeRoleAPI{assignErr: fmt.Errorf("%w: %q", auth.ErrInvalidPermission, "menu:read")}
+		badRouter := NewHandler(authSvc, &fakeUserAPI{}, badSvc, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeSchedulerAPI{}, &fakeAuditAPI{}, renderer).Routes()
+		body := `{"perm_codes":["menu:read"]}`
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/roles/3/permissions", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
+		rec := httptest.NewRecorder()
+		badRouter.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("状态码 = %d，期望 400，响应体=%s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "包含未定义的权限码") {
+			t.Fatalf("响应体缺少非法权限码提示: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("旧菜单路由已下线返回 404", func(t *testing.T) {
+		for _, path := range []string{"/menus", "/api/v1/menus", "/api/v1/roles/3/menus"} {
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, http.NoBody)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("路径 %s 状态码 = %d，期望 404 或 405", path, rec.Code)
+			}
+		}
+	})
 }
 
 func TestAdminLoginHandler(t *testing.T) {
@@ -753,7 +709,7 @@ func TestAdminLoginHandler(t *testing.T) {
 		t.Parallel()
 
 		authSvc := &fakeAuthAPI{loginErr: auth.ErrInvalidCredentials}
-		router := newTestRouter(t, authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{})
+		router := newTestRouter(t, authSvc, &fakeUserAPI{}, &fakeRoleAPI{})
 		form := url.Values{"username": {"admin"}, "password": {"wrong"}}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/login", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -775,7 +731,7 @@ func TestAdminLoginHandler(t *testing.T) {
 		t.Parallel()
 
 		authSvc := &fakeAuthAPI{loginSession: testSession()}
-		router := newTestRouter(t, authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{})
+		router := newTestRouter(t, authSvc, &fakeUserAPI{}, &fakeRoleAPI{})
 		form := url.Values{"username": {"admin"}, "password": {"valid-pass-123"}}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/login", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -791,7 +747,7 @@ func TestAdminLoginHandler(t *testing.T) {
 		t.Parallel()
 
 		authSvc := &fakeAuthAPI{loginErr: errors.New("数据库连接失败")}
-		router := newTestRouter(t, authSvc, &fakeUserAPI{}, &fakeRoleAPI{}, &fakeMenuAPI{})
+		router := newTestRouter(t, authSvc, &fakeUserAPI{}, &fakeRoleAPI{})
 		form := url.Values{"username": {"admin"}, "password": {"valid-pass-123"}}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/login", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

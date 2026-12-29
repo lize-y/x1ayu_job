@@ -41,8 +41,9 @@ type Renderer struct {
 // NewRenderer 从内嵌模板文件系统解析所有管理台页面模板。
 func NewRenderer() (*Renderer, error) {
 	funcs := template.FuncMap{
-		"hasID":            hasID,
 		"hasRoleID":        hasRoleID,
+		"hasString":        hasString,
+		"roleHasPerm":      roleHasPerm,
 		"pathEscape":       url.PathEscape,
 		"formatTime":       formatTime,
 		"formatTimePtr":    formatTimePtr,
@@ -64,7 +65,6 @@ func NewRenderer() (*Renderer, error) {
 		"actionPill":       actionPillClass,
 		"auditSummary":     auditSummaryText,
 		"auditActionLabel": auditActionLabel,
-		"menuRow":          menuRowView,
 	}
 
 	base, err := template.New("layout").Funcs(funcs).ParseFS(web.Templates, "templates/layout.html")
@@ -77,7 +77,6 @@ func NewRenderer() (*Renderer, error) {
 		"dashboard":  "dashboard.html",
 		"users":      "users.html",
 		"roles":      "roles.html",
-		"menus":      "menus.html",
 		"endpoints":  "endpoints.html",
 		"jobs":       "jobs.html",
 		"runs":       "runs.html",
@@ -139,15 +138,6 @@ func (r *Renderer) Render(w http.ResponseWriter, page, fragment string, status i
 	return nil
 }
 
-func hasID(ids []int64, id int64) bool {
-	for _, item := range ids {
-		if item == id {
-			return true
-		}
-	}
-	return false
-}
-
 func hasRoleID(roles []auth.Role, id int64) bool {
 	for i := range roles {
 		if roles[i].ID == id {
@@ -155,6 +145,21 @@ func hasRoleID(roles []auth.Role, id int64) bool {
 		}
 	}
 	return false
+}
+
+// hasString 判断字符串切片中是否包含目标值，供模板渲染权限码勾选态。
+func hasString(items []string, target string) bool {
+	for _, item := range items {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
+// roleHasPerm 判断角色已分配的静态权限码集合是否包含指定权限码。
+func roleHasPerm(role auth.Role, code string) bool {
+	return hasString(role.Permissions, code)
 }
 
 func formatTime(t time.Time) string {

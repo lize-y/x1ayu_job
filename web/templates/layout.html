@@ -89,13 +89,12 @@
             </div>
           </details>
           {{end}}
-          {{if hasAnyPerm .Permissions "system:manage" "user:read" "role:read" "menu:read" "alert:read" "security:read" "audit:read"}}
+          {{if hasAnyPerm .Permissions "system:manage" "user:read" "role:read" "alert:read" "security:read" "audit:read"}}
           <details class="nav-group" open>
             <summary class="nav-group-title"><span>{{t .Locale "nav.group.system"}}</span><span class="nav-group-caret" aria-hidden="true"></span></summary>
             <div class="nav-group-items">
               {{if hasPerm .Permissions "user:read"}}<a class="nav-link{{if eq .ActiveNav "users"}} is-active{{end}}" href="/users">{{t .Locale "nav.users"}}</a>{{end}}
               {{if hasPerm .Permissions "role:read"}}<a class="nav-link{{if eq .ActiveNav "roles"}} is-active{{end}}" href="/roles">{{t .Locale "nav.roles"}}</a>{{end}}
-              {{if hasPerm .Permissions "menu:read"}}<a class="nav-link{{if eq .ActiveNav "menus"}} is-active{{end}}" href="/menus">{{t .Locale "nav.menus"}}</a>{{end}}
               {{if hasAnyPerm .Permissions "alert:read" "system:manage"}}<a class="nav-link{{if eq .ActiveNav "alerts"}} is-active{{end}}" href="/alerts">{{t .Locale "nav.alerts"}}</a>{{end}}
               {{if hasAnyPerm .Permissions "security:read" "system:manage"}}<a class="nav-link{{if eq .ActiveNav "security"}} is-active{{end}}" href="/security">{{t .Locale "nav.security"}}</a>{{end}}
               {{if hasPerm .Permissions "audit:read"}}<a class="nav-link{{if eq .ActiveNav "audit"}} is-active{{end}}" href="/audit">{{t .Locale "nav.audit"}}</a>{{end}}

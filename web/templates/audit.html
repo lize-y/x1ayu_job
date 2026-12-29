@@ -46,7 +46,7 @@
         <tr>
           <td class="col-time"><time title="{{formatTime .CreatedAt}}">{{formatClock .CreatedAt}}</time></td>
           <td><span class="cell-main">{{if .ActorUsername}}{{.ActorUsername}}{{else}}-{{end}}</span></td>
-          <td><span class="{{actionPill .Action}}">{{auditActionLabel .Action}}</span></td>
+          <td><span class="{{actionPill .Action}}">{{auditActionLabel $.Locale .Action}}</span></td>
           <td><span class="chip">{{if .TargetID}}{{.TargetID}}{{else}}{{.TargetType}}{{end}}</span></td>
           <td class="cell-muted">{{auditSummary $.Locale .}}</td>
           <td class="col-time"><span class="chip">{{if .TraceID}}{{.TraceID}}{{else}}-{{end}}</span></td>

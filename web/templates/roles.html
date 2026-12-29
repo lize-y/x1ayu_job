@@ -59,14 +59,14 @@
         <tr>
           <td><span class="cell-main">{{.Code}}</span></td>
           <td>{{.Name}}</td>
-          <td><span class="chip">{{len .MenuIDs}} {{t $.Locale "roles.permissions_unit"}}</span></td>
+          <td><span class="chip">{{len .Permissions}} {{t $.Locale "roles.permissions_unit"}}</span></td>
           <td><span class="{{statusPill .Status}}"><span class="pill-dot"></span>{{.Status}}</span></td>
           <td class="col-actions">
             <div class="row-actions">
               {{if hasPerm $.Permissions "role:write"}}
-              <button type="button" class="btn btn-secondary btn-small" data-open-dialog="role-menus-{{.ID}}">{{t $.Locale "roles.configure" }}</button>
+              <button type="button" class="btn btn-secondary btn-small" data-open-dialog="role-permissions-{{.ID}}">{{t $.Locale "roles.configure"}}</button>
               {{else}}
-              <span class="muted-sm">{{t $.Locale "roles.bound"}} {{len .MenuIDs}} {{t $.Locale "roles.permissions_unit"}}</span>
+              <span class="muted-sm">{{t $.Locale "roles.bound"}} {{len .Permissions}} {{t $.Locale "roles.permissions_unit"}}</span>
               {{end}}
             </div>
           </td>
@@ -81,11 +81,12 @@
   {{if hasPerm .Permissions "role:write"}}
   {{range .Roles}}
   {{$role := .}}
-  <dialog class="modal-dialog" id="role-menus-{{.ID}}" aria-labelledby="role-menus-title-{{.ID}}">
-    <form hx-post="/roles/{{.ID}}/menus" hx-target="#roles-table" hx-swap="outerHTML" method="post" action="/roles/{{.ID}}/menus">
+  {{$isSuperAdmin := eq .Code "super_admin"}}
+  <dialog class="modal-dialog" id="role-permissions-{{.ID}}" aria-labelledby="role-permissions-title-{{.ID}}">
+    <form hx-post="/roles/{{.ID}}/permissions" hx-target="#roles-table" hx-swap="outerHTML" method="post" action="/roles/{{.ID}}/permissions">
       <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
       <header class="dialog-header">
-        <h2 class="dialog-title" id="role-menus-title-{{.ID}}">{{t $.Locale "roles.configure_title" .Code}}</h2>
+        <h2 class="dialog-title" id="role-permissions-title-{{.ID}}">{{t $.Locale "roles.configure_title" .Code}}</h2>
         <button type="button" class="dialog-close" data-close-dialog aria-label="{{t $.Locale "common.close"}}" title="{{t $.Locale "common.close"}}">×</button>
       </header>
       <div class="dialog-body">
@@ -93,23 +94,33 @@
           <label class="field"><span class="field-label">{{t $.Locale "roles.field.code"}}</span><input class="input" type="text" value="{{.Code}}" readonly></label>
           <label class="field"><span class="field-label">{{t $.Locale "roles.field.name"}}</span><input class="input" type="text" value="{{.Name}}" readonly></label>
         </div>
+        {{if $isSuperAdmin}}
+        <div class="alert alert-info" role="status">{{t $.Locale "roles.super_admin_notice"}}</div>
+        {{end}}
         <div class="form-section">
-          <span class="field-label">{{t $.Locale "roles.menu_tree"}}</span>
-          <div class="perm-tree">
-            {{range $.Menus}}
-            <label class="perm-tree-item">
-              <input type="checkbox" name="menu_ids" value="{{.ID}}"{{if hasID $role.MenuIDs .ID}} checked{{end}}>
-              <span class="perm-tree-name">{{.Name}}</span>
-              <span class="{{if eq .Type "BUTTON"}}pill pill-warn{{else}}pill pill-info{{end}}"><span class="pill-dot"></span>{{.Type}}</span>
-              <span class="chip perm-tree-code">{{.PermCode}}</span>
-            </label>
-            {{end}}
+          <span class="field-label">{{t $.Locale "roles.permission_catalog"}}</span>
+          {{range $.PermGroups}}
+          <div class="perm-group">
+            <div class="field-label">{{.Name}}</div>
+            <div class="perm-tree">
+              {{range .Items}}
+              <label class="perm-tree-item">
+                <input type="checkbox" name="perm_codes" value="{{.Code}}"{{if or $isSuperAdmin (roleHasPerm $role .Code)}} checked{{end}}{{if $isSuperAdmin}} disabled{{end}}>
+                <span class="perm-tree-name">{{.Name}}</span>
+                <span class="chip perm-tree-code">{{.Code}}</span>
+                <span class="muted-sm">{{.Description}}</span>
+              </label>
+              {{end}}
+            </div>
           </div>
+          {{end}}
         </div>
       </div>
       <footer class="dialog-footer">
         <button type="button" class="btn btn-secondary" data-close-dialog>{{t $.Locale "common.cancel"}}</button>
+        {{if not $isSuperAdmin}}
         <button class="btn" type="submit">{{t $.Locale "roles.save_permissions"}}</button>
+        {{end}}
       </footer>
     </form>
   </dialog>
