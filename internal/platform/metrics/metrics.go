@@ -29,6 +29,12 @@ const (
 	MetricLeaseReclaimedTotal = "x1ayu_job_lease_reclaimed_total"
 	// MetricRiverJobsPending 为 River 异步队列待处理任务积压数指标名称。
 	MetricRiverJobsPending = "x1ayu_job_river_jobs_pending"
+	// MetricAlertsReceivedTotal 为告警聚合器接收到的原始告警事件总数。
+	MetricAlertsReceivedTotal = "x1ayu_job_alerts_received_total"
+	// MetricAlertsSentTotal 为实际外发钉钉的告警消息总数（按事件类型与是否聚合区分）。
+	MetricAlertsSentTotal = "x1ayu_job_alerts_sent_total"
+	// MetricAlertsSuppressedTotal 为因窗口聚合或退避静默被合并抑制的告警事件总数。
+	MetricAlertsSuppressedTotal = "x1ayu_job_alerts_suppressed_total"
 )
 
 // 指标标签键常量，统一收敛避免调用方拼写错误。
@@ -41,6 +47,10 @@ const (
 	LabelStage = "stage"
 	// LabelAction 为租约回收目标动作标签键（RETRY_WAIT / DEAD）。
 	LabelAction = "action"
+	// LabelEventType 为告警事件类型标签键（DEAD / LEASE_EXPIRED / DB_ERROR）。
+	LabelEventType = "event_type"
+	// LabelAggregated 为外发告警是否为聚合汇总消息标签键（true / false）。
+	LabelAggregated = "aggregated"
 )
 
 // 标签取值常量，与调度领域状态机枚举保持一致，避免 platform 反向依赖 domain。
@@ -98,6 +108,9 @@ type Recorder struct {
 	dispatchDuration *prometheus.HistogramVec
 	dispatchTotal    *prometheus.CounterVec
 	leaseReclaimed   *prometheus.CounterVec
+	alertsReceived   *prometheus.CounterVec
+	alertsSent       *prometheus.CounterVec
+	alertsSuppressed *prometheus.CounterVec
 	backlogProvider  BacklogSnapshotProvider
 	backlogTimeout   time.Duration
 	logger           *slog.Logger
@@ -136,6 +149,18 @@ func NewRecorder(cfg Config) *Recorder {
 			Name: MetricLeaseReclaimedTotal,
 			Help: "两阶段租约回收次数（按回收阶段与目标动作区分）。",
 		}, []string{LabelStage, LabelAction}),
+		alertsReceived: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: MetricAlertsReceivedTotal,
+			Help: "告警聚合器接收到的原始告警事件总数（按事件类型区分）。",
+		}, []string{LabelEventType}),
+		alertsSent: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: MetricAlertsSentTotal,
+			Help: "实际外发钉钉的告警消息总数（按事件类型与是否聚合区分）。",
+		}, []string{LabelEventType, LabelAggregated}),
+		alertsSuppressed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: MetricAlertsSuppressedTotal,
+			Help: "被窗口聚合或退避静默合并抑制的告警事件总数。",
+		}, []string{LabelEventType}),
 		backlogProvider: cfg.BacklogProvider,
 		backlogTimeout:  timeout,
 		logger:          logger,
@@ -143,12 +168,15 @@ func NewRecorder(cfg Config) *Recorder {
 	recorder.backlogCollector = &backlogCollector{recorder: recorder}
 
 	// backlogCollector 唯一输出 x1ayu_job_runs_backlog 与 x1ayu_job_river_jobs_pending
-	// 两个积压指标；其余 3 项指标直接由本包注册到独立 Registry。
+	// 两个积压指标；其余指标直接由本包注册到独立 Registry。
 	for _, collector := range []prometheus.Collector{
 		recorder.backlogCollector,
 		recorder.dispatchDuration,
 		recorder.dispatchTotal,
 		recorder.leaseReclaimed,
+		recorder.alertsReceived,
+		recorder.alertsSent,
+		recorder.alertsSuppressed,
 	} {
 		registry.MustRegister(collector)
 	}
@@ -188,6 +216,30 @@ func (r *Recorder) IncLeaseReclaimed(stage, action string) {
 		return
 	}
 	r.leaseReclaimed.WithLabelValues(stage, action).Inc()
+}
+
+// IncAlertReceived 记录一次进入告警聚合器的原始告警事件；对 nil 接收者安全。
+func (r *Recorder) IncAlertReceived(eventType string) {
+	if r == nil {
+		return
+	}
+	r.alertsReceived.WithLabelValues(eventType).Inc()
+}
+
+// IncAlertSent 记录一次实际发往钉钉的告警消息；对 nil 接收者安全。
+func (r *Recorder) IncAlertSent(eventType string, aggregated bool) {
+	if r == nil {
+		return
+	}
+	r.alertsSent.WithLabelValues(eventType, strconv.FormatBool(aggregated)).Inc()
+}
+
+// AddAlertSuppressed 累加因窗口聚合或退避静默合并掉的事件数量；对 nil 接收者安全。
+func (r *Recorder) AddAlertSuppressed(eventType string, count int) {
+	if r == nil || count <= 0 {
+		return
+	}
+	r.alertsSuppressed.WithLabelValues(eventType).Add(float64(count))
 }
 
 // statusCodeLabel 将 HTTP 状态码格式化为标签值；<=0 表示网络错误等未收到响应的情况，统一记为 "0"。

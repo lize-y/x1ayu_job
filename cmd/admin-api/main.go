@@ -86,20 +86,31 @@ func run() error {
 	}
 
 	alertStore, alertStoreErr := alert.NewAlertStoreWithConfig(alert.StoreConfig{
-		Pool:    pool,
-		Timeout: cfg.DingTalkTimeout,
-		AppEnv:  cfg.AppEnv,
-		Logger:  logger,
+		Pool:              pool,
+		DefaultWebhookURL: cfg.DingTalkWebhookURL,
+		DefaultSecret:     cfg.DingTalkSecret,
+		Timeout:           cfg.DingTalkTimeout,
+		AppEnv:            cfg.AppEnv,
+		Logger:            logger,
 	})
 	if alertStoreErr != nil {
 		return alertStoreErr
 	}
+	alertAggregator := alert.NewAggregator(alert.AggregatorConfig{
+		Policies:          alertStore,
+		DefaultWebhookURL: cfg.DingTalkWebhookURL,
+		DefaultSecret:     cfg.DingTalkSecret,
+		Logger:            logger,
+		AppEnv:            cfg.AppEnv,
+		Timeout:           cfg.DingTalkTimeout,
+	})
 	alertWorker, workerErr := alert.NewAlertWorker(alert.WorkerConfig{
-		Settings: alertStore,
-		Pool:     pool,
-		Logger:   logger,
-		AppEnv:   cfg.AppEnv,
-		Timeout:  cfg.DingTalkTimeout,
+		Settings:   alertStore,
+		Pool:       pool,
+		Aggregator: alertAggregator,
+		Logger:     logger,
+		AppEnv:     cfg.AppEnv,
+		Timeout:    cfg.DingTalkTimeout,
 	})
 	if workerErr != nil {
 		return workerErr
@@ -160,6 +171,7 @@ func run() error {
 		},
 	})
 	schedulerStore.SetMetricsRecorder(metricsRecorder)
+	alertAggregator.SetMetricsRecorder(metricsRecorder)
 
 	var (
 		httpSrv    *http.Server
@@ -226,6 +238,7 @@ func run() error {
 		runner, runnerErr := scheduler.NewRunner(scheduler.RunnerConfig{
 			Store:            schedulerStore,
 			Dispatcher:       dispatcher,
+			ErrorReporter:    alertAggregator,
 			PlanInterval:     cfg.SchedulerPlanInterval,
 			PollInterval:     cfg.SchedulerPollInterval,
 			PlanBatchSize:    cfg.SchedulerPlanBatchSize,
@@ -301,6 +314,12 @@ func run() error {
 		if stopErr != nil && firstErr == nil {
 			firstErr = fmt.Errorf("admin-api: 停止 River Worker 失败: %w", stopErr)
 		}
+	}
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	flushErr := alertAggregator.Close(flushCtx)
+	flushCancel()
+	if flushErr != nil && firstErr == nil {
+		firstErr = fmt.Errorf("admin-api: 冲刷告警聚合桶失败: %w", flushErr)
 	}
 
 	if firstErr != nil {

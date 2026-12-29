@@ -2,9 +2,11 @@ package httpadmin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/lize-y/x1ayu_job/internal/domain/alert"
@@ -106,16 +108,21 @@ func (h *Handler) handleAlertsPage(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleAlertsSubmit(w http.ResponseWriter, r *http.Request) {
 	mode := "save"
+	defaults := alert.DefaultPolicy()
 	if isJSONContent(r) {
 		var payload struct {
 			Mode   string `json:"dialog_mode"`
 			Config struct {
-				Enabled       bool   `json:"enabled"`
-				WebhookURL    string `json:"webhook_url"`
-				Secret        string `json:"secret"`
-				EventDead     bool   `json:"event_dead"`
-				EventTimeout  bool   `json:"event_timeout"`
-				EventEndpoint bool   `json:"event_endpoint"`
+				Enabled        bool `json:"enabled"`
+				EventDead      bool `json:"event_dead"`
+				EventTimeout   bool `json:"event_timeout"`
+				EventEndpoint  bool `json:"event_endpoint"`
+				EventDBError   bool `json:"event_db_error"`
+				AggEnabled     bool `json:"agg_enabled"`
+				AggWindowSec   *int `json:"agg_window_sec"`
+				BackoffBaseSec *int `json:"backoff_base_sec"`
+				BackoffMaxSec  *int `json:"backoff_max_sec"`
+				BackoffReset   *int `json:"backoff_reset_sec"`
 			} `json:"config"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -126,13 +133,31 @@ func (h *Handler) handleAlertsSubmit(w http.ResponseWriter, r *http.Request) {
 		if mode == "" {
 			mode = "save"
 		}
-		h.processAlertsAction(w, r, mode, AlertConfig{
-			Enabled:       payload.Config.Enabled,
-			WebhookURL:    payload.Config.WebhookURL,
-			EventDead:     payload.Config.EventDead,
-			EventTimeout:  payload.Config.EventTimeout,
-			EventEndpoint: payload.Config.EventEndpoint,
-		}, payload.Config.Secret)
+		cfg := AlertConfig{
+			Enabled:         payload.Config.Enabled,
+			EventDead:       payload.Config.EventDead,
+			EventTimeout:    payload.Config.EventTimeout,
+			EventEndpoint:   payload.Config.EventEndpoint,
+			EventDBError:    payload.Config.EventDBError,
+			AggEnabled:      payload.Config.AggEnabled,
+			AggWindowSec:    defaults.AggWindowSec,
+			BackoffBaseSec:  defaults.BackoffBaseSec,
+			BackoffMaxSec:   defaults.BackoffMaxSec,
+			BackoffResetSec: defaults.BackoffResetSec,
+		}
+		if payload.Config.AggWindowSec != nil {
+			cfg.AggWindowSec = *payload.Config.AggWindowSec
+		}
+		if payload.Config.BackoffBaseSec != nil {
+			cfg.BackoffBaseSec = *payload.Config.BackoffBaseSec
+		}
+		if payload.Config.BackoffMaxSec != nil {
+			cfg.BackoffMaxSec = *payload.Config.BackoffMaxSec
+		}
+		if payload.Config.BackoffReset != nil {
+			cfg.BackoffResetSec = *payload.Config.BackoffReset
+		}
+		h.processAlertsAction(w, r, mode, cfg)
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -142,23 +167,48 @@ func (h *Handler) handleAlertsSubmit(w http.ResponseWriter, r *http.Request) {
 	if raw := strings.TrimSpace(r.PostFormValue("dialog_mode")); raw != "" {
 		mode = raw
 	}
-	cfg := AlertConfig{
-		Enabled:       parseLooseBool(r.PostFormValue("enabled")),
-		WebhookURL:    strings.TrimSpace(r.PostFormValue("webhook_url")),
-		EventDead:     parseLooseBool(r.PostFormValue("event_dead")),
-		EventTimeout:  parseLooseBool(r.PostFormValue("event_timeout")),
-		EventEndpoint: parseLooseBool(r.PostFormValue("event_endpoint")),
+	aggWindowSec, err := parseAlertIntOrDefault(r.PostFormValue("agg_window_sec"), defaults.AggWindowSec)
+	if err != nil {
+		h.respondAlertsResult(w, r, http.StatusBadRequest, "告警配置参数不合法，请检查后重试")
+		return
 	}
-	secret := r.PostFormValue("secret")
-	h.processAlertsAction(w, r, mode, cfg, secret)
+	backoffBaseSec, err := parseAlertIntOrDefault(r.PostFormValue("backoff_base_sec"), defaults.BackoffBaseSec)
+	if err != nil {
+		h.respondAlertsResult(w, r, http.StatusBadRequest, "告警配置参数不合法，请检查后重试")
+		return
+	}
+	backoffMaxSec, err := parseAlertIntOrDefault(r.PostFormValue("backoff_max_sec"), defaults.BackoffMaxSec)
+	if err != nil {
+		h.respondAlertsResult(w, r, http.StatusBadRequest, "告警配置参数不合法，请检查后重试")
+		return
+	}
+	backoffResetSec, err := parseAlertIntOrDefault(r.PostFormValue("backoff_reset_sec"), defaults.BackoffResetSec)
+	if err != nil {
+		h.respondAlertsResult(w, r, http.StatusBadRequest, "告警配置参数不合法，请检查后重试")
+		return
+	}
+	cfg := AlertConfig{
+		Enabled:         parseLooseBool(r.PostFormValue("enabled")),
+		EventDead:       parseLooseBool(r.PostFormValue("event_dead")),
+		EventTimeout:    parseLooseBool(r.PostFormValue("event_timeout")),
+		EventEndpoint:   parseLooseBool(r.PostFormValue("event_endpoint")),
+		EventDBError:    parseLooseBool(r.PostFormValue("event_db_error")),
+		AggEnabled:      parseLooseBool(r.PostFormValue("agg_enabled")),
+		AggWindowSec:    aggWindowSec,
+		BackoffBaseSec:  backoffBaseSec,
+		BackoffMaxSec:   backoffMaxSec,
+		BackoffResetSec: backoffResetSec,
+	}
+	h.processAlertsAction(w, r, mode, cfg)
 }
 
-func (h *Handler) processAlertsAction(w http.ResponseWriter, r *http.Request, mode string, cfg AlertConfig, secret string) {
+func (h *Handler) processAlertsAction(w http.ResponseWriter, r *http.Request, mode string, cfg AlertConfig) {
 	if h.alerts == nil {
 		h.respondAlertsResult(w, r, http.StatusServiceUnavailable, "告警配置服务暂不可用")
 		return
 	}
 	locale := localeFromRequest(r)
+	invalidPolicyMessage := strOrFallback(i18n.T(locale, "alerts.invalid_policy"), invalidAlertPolicyMessage)
 	switch mode {
 	case "test":
 		if err := h.alerts.SendTestAlert(r.Context()); err != nil {
@@ -179,18 +229,23 @@ func (h *Handler) processAlertsAction(w http.ResponseWriter, r *http.Request, mo
 			NotifyOnDead:            current.NotifyOnDead,
 			NotifyOnLeaseExpired:    current.NotifyOnLeaseExpired,
 			NotifyOnConsecutiveFail: current.NotifyOnConsecutiveFail,
+			NotifyOnDBError:         current.NotifyOnDBError,
+			AggEnabled:              current.AggEnabled,
+			AggWindowSec:            current.AggWindowSec,
+			BackoffBaseSec:          current.BackoffBaseSec,
+			BackoffMaxSec:           current.BackoffMaxSec,
+			BackoffResetSec:         current.BackoffResetSec,
 		})
 		if err != nil {
+			if errors.Is(err, alert.ErrInvalidPolicy) {
+				h.respondAlertsResult(w, r, http.StatusBadRequest, invalidPolicyMessage)
+				return
+			}
 			h.logError(r.Context(), "保存告警配置失败", err)
 			h.respondAlertsResult(w, r, http.StatusBadRequest, "告警操作失败，请稍后重试")
 			return
 		}
-		if auditErr := h.recordAudit(r.Context(), r, "alert.update", "alert", "global_dingtalk", map[string]any{
-			"enabled":        saved.Enabled,
-			"event_dead":     saved.NotifyOnDead,
-			"event_timeout":  saved.NotifyOnLeaseExpired,
-			"event_endpoint": saved.NotifyOnConsecutiveFail,
-		}); auditErr != nil {
+		if auditErr := h.recordAudit(r.Context(), r, "alert.update", "alert", "global_dingtalk", alertPageAuditDetail(saved)); auditErr != nil {
 			h.logError(r.Context(), "记录告警配置审计日志失败", auditErr)
 			h.respondAlertsResult(w, r, http.StatusInternalServerError, "操作已完成但审计记录失败，请稍后重试")
 			return
@@ -199,23 +254,26 @@ func (h *Handler) processAlertsAction(w http.ResponseWriter, r *http.Request, mo
 	default:
 		saved, err := h.alerts.Update(r.Context(), alert.UpdateAlertSettingsParams{
 			Enabled:                 cfg.Enabled,
-			WebhookURL:              cfg.WebhookURL,
-			Secret:                  secret,
 			NotifyOnDead:            cfg.EventDead,
 			NotifyOnLeaseExpired:    cfg.EventTimeout,
 			NotifyOnConsecutiveFail: cfg.EventEndpoint,
+			NotifyOnDBError:         cfg.EventDBError,
+			AggEnabled:              cfg.AggEnabled,
+			AggWindowSec:            cfg.AggWindowSec,
+			BackoffBaseSec:          cfg.BackoffBaseSec,
+			BackoffMaxSec:           cfg.BackoffMaxSec,
+			BackoffResetSec:         cfg.BackoffResetSec,
 		})
 		if err != nil {
+			if errors.Is(err, alert.ErrInvalidPolicy) {
+				h.respondAlertsResult(w, r, http.StatusBadRequest, invalidPolicyMessage)
+				return
+			}
 			h.logError(r.Context(), "保存告警配置失败", err)
 			h.respondAlertsResult(w, r, http.StatusBadRequest, "告警操作失败，请稍后重试")
 			return
 		}
-		if auditErr := h.recordAudit(r.Context(), r, "alert.update", "alert", "global_dingtalk", map[string]any{
-			"enabled":        saved.Enabled,
-			"event_dead":     saved.NotifyOnDead,
-			"event_timeout":  saved.NotifyOnLeaseExpired,
-			"event_endpoint": saved.NotifyOnConsecutiveFail,
-		}); auditErr != nil {
+		if auditErr := h.recordAudit(r.Context(), r, "alert.update", "alert", "global_dingtalk", alertPageAuditDetail(saved)); auditErr != nil {
 			h.logError(r.Context(), "记录告警配置审计日志失败", auditErr)
 			h.respondAlertsResult(w, r, http.StatusInternalServerError, "操作已完成但审计记录失败，请稍后重试")
 			return
@@ -277,10 +335,7 @@ func (h *Handler) loadAlertsPage(r *http.Request, message, errorMessage string) 
 		BasePage:       base,
 		StoreAvailable: h.alerts != nil,
 		Editable:       h.alerts != nil && hasAnyPerm(base.Permissions, perm.AlertWrite, perm.SystemManage),
-		Config: AlertConfig{
-			EventDead:    true,
-			EventTimeout: true,
-		},
+		Config:         defaultAlertConfigView(),
 	}
 	if h.alerts != nil {
 		settings, cfgErr := h.alerts.Get(r.Context())
@@ -293,26 +348,70 @@ func (h *Handler) loadAlertsPage(r *http.Request, message, errorMessage string) 
 	return page, nil
 }
 
+// defaultAlertConfigView 返回未注入存储时页面展示的默认告警策略视图。
+func defaultAlertConfigView() AlertConfig {
+	policy := alert.DefaultPolicy()
+	return AlertConfig{
+		Enabled:         policy.Enabled,
+		EventDead:       policy.NotifyOnDead,
+		EventTimeout:    policy.NotifyOnLeaseExpired,
+		EventEndpoint:   policy.NotifyOnConsecutiveFail,
+		EventDBError:    policy.NotifyOnDBError,
+		AggEnabled:      policy.AggEnabled,
+		AggWindowSec:    policy.AggWindowSec,
+		BackoffBaseSec:  policy.BackoffBaseSec,
+		BackoffMaxSec:   policy.BackoffMaxSec,
+		BackoffResetSec: policy.BackoffResetSec,
+	}
+}
+
 func toAlertConfigView(settings alert.Settings) AlertConfig {
 	masked := alert.MaskAlertSettings(settings)
-	webhookMasked := ""
-	if masked.WebhookConfigured {
-		webhookMasked = "https://oapi.dingtalk.com/robot/send?access_token=••••••••"
-	}
-	secretMasked := ""
-	if masked.SecretConfigured {
-		secretMasked = "SEC••••••••••••••••" //nolint:gosec // 仅页面脱敏占位符，不含真实密钥。
-	}
 	return AlertConfig{
 		Enabled:           masked.Enabled,
 		WebhookConfigured: masked.WebhookConfigured,
-		WebhookMasked:     webhookMasked,
+		WebhookMasked:     masked.WebhookURLMasked,
 		SecretConfigured:  masked.SecretConfigured,
-		SecretMasked:      secretMasked,
 		EventDead:         masked.NotifyOnDead,
 		EventTimeout:      masked.NotifyOnLeaseExpired,
 		EventEndpoint:     masked.NotifyOnConsecutiveFail,
+		EventDBError:      masked.NotifyOnDBError,
+		AggEnabled:        masked.AggEnabled,
+		AggWindowSec:      masked.AggWindowSec,
+		BackoffBaseSec:    masked.BackoffBaseSec,
+		BackoffMaxSec:     masked.BackoffMaxSec,
+		BackoffResetSec:   masked.BackoffResetSec,
 	}
+}
+
+// alertPageAuditDetail 组装告警配置页提交的审计详情，仅包含脱敏策略字段。
+func alertPageAuditDetail(settings alert.Settings) map[string]any {
+	view := alert.MaskAlertSettings(settings)
+	return map[string]any{
+		"enabled":           view.Enabled,
+		"event_dead":        view.NotifyOnDead,
+		"event_timeout":     view.NotifyOnLeaseExpired,
+		"event_endpoint":    view.NotifyOnConsecutiveFail,
+		"event_db_error":    view.NotifyOnDBError,
+		"agg_enabled":       view.AggEnabled,
+		"agg_window_sec":    view.AggWindowSec,
+		"backoff_base_sec":  view.BackoffBaseSec,
+		"backoff_max_sec":   view.BackoffMaxSec,
+		"backoff_reset_sec": view.BackoffResetSec,
+	}
+}
+
+// parseAlertIntOrDefault 解析告警策略整数字段，空值回退到给定默认值。
+func parseAlertIntOrDefault(raw string, fallback int) (int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(trimmed)
+	if err != nil {
+		return 0, err
+	}
+	return value, nil
 }
 
 func localeFromRequest(r *http.Request) string {

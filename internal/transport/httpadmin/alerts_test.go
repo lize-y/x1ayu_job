@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -54,15 +55,15 @@ func (f *fakeAlertAPI) Update(_ context.Context, input alert.UpdateAlertSettings
 	settings := f.settings
 	settings.ID = 1
 	settings.Enabled = input.Enabled
-	if strings.TrimSpace(input.WebhookURL) != "" {
-		settings.WebhookURL = strings.TrimSpace(input.WebhookURL)
-	}
-	if strings.TrimSpace(input.Secret) != "" {
-		settings.Secret = strings.TrimSpace(input.Secret)
-	}
 	settings.NotifyOnDead = input.NotifyOnDead
 	settings.NotifyOnLeaseExpired = input.NotifyOnLeaseExpired
 	settings.NotifyOnConsecutiveFail = input.NotifyOnConsecutiveFail
+	settings.NotifyOnDBError = input.NotifyOnDBError
+	settings.AggEnabled = input.AggEnabled
+	settings.AggWindowSec = input.AggWindowSec
+	settings.BackoffBaseSec = input.BackoffBaseSec
+	settings.BackoffMaxSec = input.BackoffMaxSec
+	settings.BackoffResetSec = input.BackoffResetSec
 	settings.UpdatedAt = time.Date(2026, 12, 27, 3, 4, 5, 0, time.UTC)
 	f.settings = settings
 	return settings, nil
@@ -96,6 +97,12 @@ func alertTestSettings() alert.Settings {
 		NotifyOnDead:            true,
 		NotifyOnLeaseExpired:    true,
 		NotifyOnConsecutiveFail: false,
+		NotifyOnDBError:         true,
+		AggEnabled:              true,
+		AggWindowSec:            15,
+		BackoffBaseSec:          60,
+		BackoffMaxSec:           1800,
+		BackoffResetSec:         1800,
 		UpdatedAt:               time.Date(2026, 12, 27, 2, 0, 0, 0, time.UTC),
 	}
 }
@@ -194,6 +201,12 @@ func TestGetAlertsReturnsMaskedView(t *testing.T) {
 		`"notify_on_dead":true`,
 		`"notify_on_lease_expired":true`,
 		`"notify_on_consecutive_fail":false`,
+		`"notify_on_db_error":true`,
+		`"agg_enabled":true`,
+		`"agg_window_sec":15`,
+		`"backoff_base_sec":60`,
+		`"backoff_max_sec":1800`,
+		`"backoff_reset_sec":1800`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("响应体缺少 %q: %s", want, body)
@@ -254,7 +267,13 @@ func TestUpdateAlertsCSRFAndJSONForm(t *testing.T) {
 			"secret": "SEC_NEW_SHOULD_NOT_LEAK",
 			"notify_on_dead": false,
 			"notify_on_lease_expired": true,
-			"notify_on_consecutive_fail": true
+			"notify_on_consecutive_fail": true,
+			"notify_on_db_error": false,
+			"agg_enabled": false,
+			"agg_window_sec": 30,
+			"backoff_base_sec": 120,
+			"backoff_max_sec": 3600,
+			"backoff_reset_sec": 7200
 		}`
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -269,9 +288,9 @@ func TestUpdateAlertsCSRFAndJSONForm(t *testing.T) {
 			t.Fatalf("Update 调用次数 = %d，期望 1", alertSvc.updateCalls)
 		}
 		input := alertSvc.updateInput
-		if !input.Enabled || !strings.Contains(input.WebhookURL, "NEW_TOKEN_SHOULD_NOT_LEAK") ||
-			input.Secret != "SEC_NEW_SHOULD_NOT_LEAK" || input.NotifyOnDead ||
-			!input.NotifyOnLeaseExpired || !input.NotifyOnConsecutiveFail {
+		if !input.Enabled || input.NotifyOnDead || !input.NotifyOnLeaseExpired || !input.NotifyOnConsecutiveFail ||
+			input.NotifyOnDBError || input.AggEnabled || input.AggWindowSec != 30 ||
+			input.BackoffBaseSec != 120 || input.BackoffMaxSec != 3600 || input.BackoffResetSec != 7200 {
 			t.Fatalf("更新入参异常: %+v", input)
 		}
 		resp := rec.Body.String()
@@ -297,15 +316,27 @@ func TestUpdateAlertsCSRFAndJSONForm(t *testing.T) {
 				t.Fatalf("审计详情泄露敏感字段 %q: %s", forbidden, string(detailRaw))
 			}
 		}
+		for _, want := range []string{
+			`"notify_on_db_error":false`,
+			`"agg_enabled":false`,
+			`"agg_window_sec":30`,
+			`"backoff_base_sec":120`,
+			`"backoff_max_sec":3600`,
+			`"backoff_reset_sec":7200`,
+		} {
+			if !strings.Contains(string(detailRaw), want) {
+				t.Fatalf("审计详情缺少策略字段 %q: %s", want, string(detailRaw))
+			}
+		}
 	})
 
-	t.Run("JSON 部分字段更新保留原布尔开关与已存凭据", func(t *testing.T) {
+	t.Run("JSON 部分字段更新保留原有策略与开关", func(t *testing.T) {
 		t.Parallel()
 		authSvc := &fakeAuthAPI{session: testSession(), allowed: true}
 		alertSvc := &fakeAlertAPI{settings: alertTestSettings()}
 		router, _ := newAlertsTestRouter(t, authSvc, alertSvc)
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts",
-			strings.NewReader(`{"webhook_url":"https://oapi.dingtalk.com/robot/send?access_token=UPDATED_TOKEN"}`))
+			strings.NewReader(`{"agg_window_sec":45}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(HeaderCSRF, "csrf-ok")
 		rec := httptest.NewRecorder()
@@ -314,17 +345,19 @@ func TestUpdateAlertsCSRFAndJSONForm(t *testing.T) {
 			t.Fatalf("状态码 = %d，期望 200，响应体=%s", rec.Code, rec.Body.String())
 		}
 		input := alertSvc.updateInput
-		if !input.Enabled || !input.NotifyOnDead || !input.NotifyOnLeaseExpired {
-			t.Fatalf("省略布尔字段应保留当前值: %+v", input)
+		if !input.Enabled || !input.NotifyOnDead || !input.NotifyOnLeaseExpired ||
+			!input.NotifyOnDBError || !input.AggEnabled || input.AggWindowSec != 45 ||
+			input.BackoffBaseSec != 60 || input.BackoffMaxSec != 1800 || input.BackoffResetSec != 1800 {
+			t.Fatalf("省略字段应保留当前值: %+v", input)
 		}
 	})
 
-	t.Run("表单提交支持并返回脱敏响应", func(t *testing.T) {
+	t.Run("表单提交支持聚合退避参数并返回脱敏响应", func(t *testing.T) {
 		t.Parallel()
 		authSvc := &fakeAuthAPI{session: testSession(), allowed: true}
 		alertSvc := &fakeAlertAPI{settings: alertTestSettings()}
 		router, auditSvc := newAlertsTestRouter(t, authSvc, alertSvc)
-		form := "enabled=1&webhook_url=&secret=&notify_on_dead=on&notify_on_lease_expired=on&notify_on_consecutive_fail=off"
+		form := "enabled=1&notify_on_dead=on&notify_on_lease_expired=on&notify_on_consecutive_fail=off&notify_on_db_error=on&agg_enabled=1&agg_window_sec=20&backoff_base_sec=30&backoff_max_sec=600&backoff_reset_sec=900"
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts", strings.NewReader(form))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set(HeaderCSRF, "csrf-ok")
@@ -334,12 +367,61 @@ func TestUpdateAlertsCSRFAndJSONForm(t *testing.T) {
 			t.Fatalf("状态码 = %d，期望 200，响应体=%s", rec.Code, rec.Body.String())
 		}
 		input := alertSvc.updateInput
-		if !input.Enabled || input.WebhookURL != "" || input.Secret != "" ||
-			!input.NotifyOnDead || !input.NotifyOnLeaseExpired || input.NotifyOnConsecutiveFail {
+		if !input.Enabled || !input.NotifyOnDead || !input.NotifyOnLeaseExpired || input.NotifyOnConsecutiveFail ||
+			!input.NotifyOnDBError || !input.AggEnabled || input.AggWindowSec != 20 ||
+			input.BackoffBaseSec != 30 || input.BackoffMaxSec != 600 || input.BackoffResetSec != 900 {
 			t.Fatalf("表单入参异常: %+v", input)
 		}
 		if len(auditSvc.snapshot()) != 1 {
 			t.Fatal("表单保存成功后应写入一条审计记录")
+		}
+	})
+
+	t.Run("表单部分字段更新保留当前策略", func(t *testing.T) {
+		t.Parallel()
+		authSvc := &fakeAuthAPI{session: testSession(), allowed: true}
+		alertSvc := &fakeAlertAPI{settings: alertTestSettings()}
+		router, _ := newAlertsTestRouter(t, authSvc, alertSvc)
+		form := "enabled=false"
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts", strings.NewReader(form))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("状态码 = %d，期望 200，响应体=%s", rec.Code, rec.Body.String())
+		}
+		input := alertSvc.updateInput
+		if input.Enabled || !input.NotifyOnDead || !input.NotifyOnLeaseExpired ||
+			!input.NotifyOnDBError || !input.AggEnabled || input.AggWindowSec != 15 ||
+			input.BackoffBaseSec != 60 || input.BackoffMaxSec != 1800 || input.BackoffResetSec != 1800 {
+			t.Fatalf("表单省略字段应保留当前值: %+v", input)
+		}
+	})
+
+	t.Run("非法聚合退避参数返回 400 且不写审计", func(t *testing.T) {
+		t.Parallel()
+		authSvc := &fakeAuthAPI{session: testSession(), allowed: true, perms: map[string]bool{perm.AlertWrite: true}}
+		alertSvc := &fakeAlertAPI{
+			settings:  alertTestSettings(),
+			updateErr: fmt.Errorf("%w: agg_window_sec 必须在 0~300 秒之间", alert.ErrInvalidPolicy),
+		}
+		router, auditSvc := newAlertsTestRouter(t, authSvc, alertSvc)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/alerts",
+			strings.NewReader(`{"agg_window_sec":999}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(HeaderCSRF, "csrf-ok")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("状态码 = %d，期望 400，响应体=%s", rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, "ALERT_INVALID_INPUT") || !strings.Contains(body, "告警策略参数不合法") {
+			t.Fatalf("响应体缺少错误码或中文提示: %s", body)
+		}
+		if len(auditSvc.snapshot()) != 0 {
+			t.Fatal("策略非法时不应写入审计日志")
 		}
 	})
 }

@@ -23,6 +23,13 @@ import (
 // DefaultDingTalkTimeout 为钉钉告警请求的默认超时时间。
 const DefaultDingTalkTimeout = 5 * time.Second
 
+// dingTalkRateLimitErrCode 为钉钉自定义机器人每分钟 20 条限流错误码。
+const dingTalkRateLimitErrCode = 130101
+
+// ErrRateLimited 表示钉钉告警触发限流（HTTP 429 或 errcode=130101），
+// 调用方应延长退避静默期而非立即重试。
+var ErrRateLimited = errors.New("notify: 钉钉告警触发频率限制")
+
 // redactedText 为告警文本脱敏后的统一占位符。
 const redactedText = "[REDACTED]"
 
@@ -32,6 +39,8 @@ const (
 	AlertEventDead = "DEAD"
 	// AlertEventLeaseExpired 表示租约过期被回收。
 	AlertEventLeaseExpired = "LEASE_EXPIRED"
+	// AlertEventDBError 表示数据库连接或执行异常（绕过 River 直发全局机器人）。
+	AlertEventDBError = "DB_ERROR"
 )
 
 // 接入点级告警模式常量，与 migrations/00003_init_alert_settings.sql 的 CHECK 约束一致。
@@ -66,17 +75,25 @@ type AlertEvent struct {
 }
 
 // Alert 表示一条标准化的任务异常告警模型。
+// 当 MarkdownBody 非空时，钉钉发送器直接使用该脱敏正文（用于聚合汇总消息）；
+// 否则按单条事件默认模板渲染。
 type Alert struct {
-	Title      string
-	Level      string
-	Env        string
-	ProjectID  string
-	JobKey     string
-	RunID      string
-	Attempt    int
-	TraceID    string
-	Summary    string
-	OccurredAt time.Time
+	Title        string
+	Level        string
+	Env          string
+	ProjectID    string
+	JobKey       string
+	RunID        string
+	Attempt      int
+	TraceID      string
+	Summary      string
+	OccurredAt   time.Time
+	MarkdownBody string
+}
+
+// SanitizeSummary 对外部错误摘要或文本做敏感信息脱敏与长度截断，供聚合器构建汇总消息复用。
+func SanitizeSummary(raw string, maxRunes int) string {
+	return sanitizeText(raw, maxRunes)
 }
 
 // Notifier 抽象告警发送能力，便于在未配置 Webhook 时降级为无操作实现。
@@ -177,6 +194,9 @@ func (n *DingTalkNotifier) Send(ctx context.Context, alert Alert) error {
 	if closeErr != nil {
 		return fmt.Errorf("notify: 关闭钉钉告警响应失败: %w", closeErr)
 	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return fmt.Errorf("%w: HTTP 429", ErrRateLimited)
+	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return fmt.Errorf("notify: 钉钉告警返回 HTTP 状态码 %d", resp.StatusCode)
 	}
@@ -184,6 +204,10 @@ func (n *DingTalkNotifier) Send(ctx context.Context, alert Alert) error {
 	var result dingTalkResponse
 	if err := json.Unmarshal(bodyBytes, &result); err != nil {
 		return errors.New("notify: 钉钉告警响应不是合法 JSON")
+	}
+	if result.ErrCode == dingTalkRateLimitErrCode {
+		return fmt.Errorf("%w: errcode=%d errmsg=%s",
+			ErrRateLimited, result.ErrCode, sanitizeText(result.ErrMsg, 128))
 	}
 	if result.ErrCode != 0 {
 		return fmt.Errorf("notify: 钉钉告警业务错误 errcode=%d errmsg=%s",
@@ -222,23 +246,28 @@ func buildDingTalkPayload(alert Alert) ([]byte, error) {
 		occurredAt = time.Now().UTC()
 	}
 
-	summary := sanitizeText(alert.Summary, 1000)
-	if summary == "" {
-		summary = "无补充摘要"
-	}
+	var text string
+	if strings.TrimSpace(alert.MarkdownBody) != "" {
+		text = sanitizeMultiline(alert.MarkdownBody, 4000)
+	} else {
+		summary := sanitizeText(alert.Summary, 1000)
+		if summary == "" {
+			summary = "无补充摘要"
+		}
 
-	text := strings.Join([]string{
-		"### " + title,
-		"- **环境**: " + env,
-		"- **级别**: " + level,
-		"- **项目**: " + sanitizeText(alert.ProjectID, 128),
-		"- **任务**: " + sanitizeText(alert.JobKey, 128),
-		"- **Run ID**: " + sanitizeText(alert.RunID, 128),
-		"- **Attempt**: " + strconv.Itoa(alert.Attempt),
-		"- **Trace ID**: " + sanitizeText(alert.TraceID, 128),
-		"- **发生时间**: " + occurredAt.Format(time.RFC3339),
-		"- **错误摘要**: " + summary,
-	}, "\n")
+		text = strings.Join([]string{
+			"### " + title,
+			"- **环境**: " + env,
+			"- **级别**: " + level,
+			"- **项目**: " + sanitizeText(alert.ProjectID, 128),
+			"- **任务**: " + sanitizeText(alert.JobKey, 128),
+			"- **Run ID**: " + sanitizeText(alert.RunID, 128),
+			"- **Attempt**: " + strconv.Itoa(alert.Attempt),
+			"- **Trace ID**: " + sanitizeText(alert.TraceID, 128),
+			"- **发生时间**: " + occurredAt.Format(time.RFC3339),
+			"- **错误摘要**: " + summary,
+		}, "\n")
+	}
 
 	payload := dingTalkPayload{
 		MsgType: "markdown",
@@ -296,6 +325,26 @@ func sanitizeText(raw string, maxRunes int) string {
 	cleaned = bearerPattern.ReplaceAllString(cleaned, "$1 "+redactedText)
 	cleaned = cookiePattern.ReplaceAllString(cleaned, "$1$2"+redactedText)
 	cleaned = sensitiveKVPattern.ReplaceAllString(cleaned, "$1$2"+redactedText)
+	if maxRunes <= 0 {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	if len(runes) <= maxRunes {
+		return cleaned
+	}
+	return string(runes[:maxRunes]) + "..."
+}
+
+// sanitizeMultiline 保留多行 Markdown 结构的同时对每行敏感信息脱敏并限制总长度。
+func sanitizeMultiline(raw string, maxRunes int) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		line = bearerPattern.ReplaceAllString(line, "$1 "+redactedText)
+		line = cookiePattern.ReplaceAllString(line, "$1$2"+redactedText)
+		line = sensitiveKVPattern.ReplaceAllString(line, "$1$2"+redactedText)
+		lines[i] = line
+	}
+	cleaned := strings.TrimSpace(strings.Join(lines, "\n"))
 	if maxRunes <= 0 {
 		return cleaned
 	}

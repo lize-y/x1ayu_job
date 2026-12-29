@@ -35,13 +35,18 @@
     </div>
     <div class="card-body">
       <div class="form-grid">
-        <label class="field"><span class="field-label">{{t .Locale "alerts.webhook_url"}}</span>
-          <input class="input" type="url" name="webhook_url" value="{{if .Config.WebhookURL}}{{.Config.WebhookURL}}{{end}}" placeholder="{{if .Config.WebhookConfigured}}{{.Config.WebhookMasked}}{{else}}{{t .Locale "alerts.webhook_placeholder"}}{{end}}"{{if not .Editable}} disabled{{end}}>
-        </label>
-        <label class="field"><span class="field-label">{{t .Locale "alerts.secret"}}</span>
-          <input class="input" type="password" name="secret" value="" autocomplete="off" placeholder="{{if .Config.SecretConfigured}}{{.Config.SecretMasked}}{{else}}SEC••••••••{{end}}"{{if not .Editable}} disabled{{end}}>
-        </label>
+        <div class="field">
+          <span class="field-label">{{t .Locale "alerts.webhook_url"}}</span>
+          <span class="event-name">{{if .Config.WebhookConfigured}}{{.Config.WebhookMasked}}{{else}}{{t .Locale "alerts.webhook_not_configured"}}{{end}}</span>
+          <span class="field-hint">{{t .Locale "alerts.env_webhook_hint"}}</span>
+        </div>
+        <div class="field">
+          <span class="field-label">{{t .Locale "alerts.secret"}}</span>
+          <span class="event-name">{{if .Config.SecretConfigured}}{{t .Locale "alerts.secret_configured"}}{{else}}{{t .Locale "alerts.secret_not_configured"}}{{end}}</span>
+          <span class="field-hint">{{t .Locale "alerts.env_secret_hint"}}</span>
+        </div>
       </div>
+      <p class="field-hint" style="margin-top:10px;">{{t .Locale "alerts.env_injected"}}</p>
       {{if not .StoreAvailable}}<p class="muted-sm" style="margin-top:10px;">{{t .Locale "alerts.empty"}}</p>{{end}}
     </div>
   </section>
@@ -72,6 +77,52 @@
         </span>
         <span class="event-desc">{{t .Locale "alerts.event.endpoint_desc"}}</span>
       </label>
+      <label class="event-row">
+        <span class="event-main">
+          <input type="checkbox" name="event_db_error"{{if .Config.EventDBError}} checked{{end}}{{if not .Editable}} disabled{{end}}>
+          <span class="event-name">{{t .Locale "alerts.event.db_error"}}</span>
+        </span>
+        <span class="event-desc">{{t .Locale "alerts.event.db_error_desc"}}</span>
+      </label>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header">
+      <span class="card-title">{{t .Locale "alerts.policy_title"}}</span>
+    </div>
+    <div class="card-body">
+      <div class="event-list">
+        <label class="event-row">
+          <span class="event-main">
+            <input type="checkbox" name="agg_enabled"{{if .Config.AggEnabled}} checked{{end}}{{if not .Editable}} disabled{{end}}>
+            <span class="event-name">{{t .Locale "alerts.agg_enabled"}}</span>
+          </span>
+          <span class="event-desc">{{t .Locale "alerts.agg_enabled_desc"}}</span>
+        </label>
+      </div>
+      <div class="form-grid" style="margin-top:12px;">
+        <label class="field">
+          <span class="field-label">{{t .Locale "alerts.agg_window_sec"}}</span>
+          <input class="input" type="number" name="agg_window_sec" min="0" max="300" step="1" value="{{.Config.AggWindowSec}}"{{if not .Editable}} disabled{{end}}>
+          <span class="field-hint">{{t .Locale "alerts.agg_window_sec_hint"}}</span>
+        </label>
+        <label class="field">
+          <span class="field-label">{{t .Locale "alerts.backoff_base_sec"}}</span>
+          <input class="input" type="number" name="backoff_base_sec" min="10" max="3600" step="1" value="{{.Config.BackoffBaseSec}}"{{if not .Editable}} disabled{{end}}>
+          <span class="field-hint">{{t .Locale "alerts.backoff_base_sec_hint"}}</span>
+        </label>
+        <label class="field">
+          <span class="field-label">{{t .Locale "alerts.backoff_max_sec"}}</span>
+          <input class="input" type="number" name="backoff_max_sec" min="60" max="86400" step="1" value="{{.Config.BackoffMaxSec}}"{{if not .Editable}} disabled{{end}}>
+          <span class="field-hint">{{t .Locale "alerts.backoff_max_sec_hint"}}</span>
+        </label>
+        <label class="field">
+          <span class="field-label">{{t .Locale "alerts.backoff_reset_sec"}}</span>
+          <input class="input" type="number" name="backoff_reset_sec" min="60" max="86400" step="1" value="{{.Config.BackoffResetSec}}"{{if not .Editable}} disabled{{end}}>
+          <span class="field-hint">{{t .Locale "alerts.backoff_reset_sec_hint"}}</span>
+        </label>
+      </div>
     </div>
   </section>
 </form>

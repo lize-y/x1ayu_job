@@ -3,6 +3,7 @@ package httpadmin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,10 +25,12 @@ type fakeAuditQueryAPI struct {
 	lastFilter  audit.Filter
 	queryCalls  int
 	recordCalls int
+	entries     []audit.Entry
 }
 
-func (f *fakeAuditQueryAPI) Record(_ context.Context, _ audit.Entry) error {
+func (f *fakeAuditQueryAPI) Record(_ context.Context, entry audit.Entry) error {
 	f.recordCalls++
+	f.entries = append(f.entries, entry)
 	return nil
 }
 
@@ -42,12 +45,11 @@ func (f *fakeAuditQueryAPI) List(_ context.Context, filter audit.Filter) ([]audi
 
 // fakeAlertsPageAPI 为告警配置页面的最小测试替身。
 type fakeAlertsPageAPI struct {
-	cfg        alert.Settings
-	lastSaved  alert.UpdateAlertSettingsParams
-	lastSecret string
-	saveErr    error
-	testErr    error
-	testCalls  int
+	cfg       alert.Settings
+	lastSaved alert.UpdateAlertSettingsParams
+	saveErr   error
+	testErr   error
+	testCalls int
 }
 
 func (f *fakeAlertsPageAPI) Get(_ context.Context) (alert.Settings, error) {
@@ -59,17 +61,16 @@ func (f *fakeAlertsPageAPI) Update(_ context.Context, params alert.UpdateAlertSe
 		return alert.Settings{}, f.saveErr
 	}
 	f.lastSaved = params
-	f.lastSecret = params.Secret
 	f.cfg.Enabled = params.Enabled
-	if params.WebhookURL != "" {
-		f.cfg.WebhookURL = params.WebhookURL
-	}
-	if params.Secret != "" {
-		f.cfg.Secret = params.Secret
-	}
 	f.cfg.NotifyOnDead = params.NotifyOnDead
 	f.cfg.NotifyOnLeaseExpired = params.NotifyOnLeaseExpired
 	f.cfg.NotifyOnConsecutiveFail = params.NotifyOnConsecutiveFail
+	f.cfg.NotifyOnDBError = params.NotifyOnDBError
+	f.cfg.AggEnabled = params.AggEnabled
+	f.cfg.AggWindowSec = params.AggWindowSec
+	f.cfg.BackoffBaseSec = params.BackoffBaseSec
+	f.cfg.BackoffMaxSec = params.BackoffMaxSec
+	f.cfg.BackoffResetSec = params.BackoffResetSec
 	return f.cfg, nil
 }
 
@@ -252,6 +253,14 @@ func TestAlertsPageEmptyStateAndPermissions(t *testing.T) {
 			"任务进入死信",
 			"任务执行超时",
 			"接入点连续失败",
+			"数据库异常（DB_ERROR）",
+			"聚合与指数退避",
+			"聚合窗口（秒）",
+			"基础退避（秒）",
+			"最大退避（秒）",
+			"退避重置窗口（秒）",
+			"DINGTALK_WEBHOOK_URL",
+			"DINGTALK_SECRET",
 			"未配置全局钉钉告警",
 			`class="nav-link is-active" href="/alerts"`,
 		} {
@@ -259,9 +268,9 @@ func TestAlertsPageEmptyStateAndPermissions(t *testing.T) {
 				t.Fatalf("告警配置页缺少 %q", want)
 			}
 		}
-		for _, notWant := range []string{`class="switch`, `data-submit-alerts=`} {
+		for _, notWant := range []string{`class="switch`, `data-submit-alerts=`, `name="webhook_url"`, `name="secret"`} {
 			if strings.Contains(body, notWant) {
-				t.Fatalf("未注入存储时不应渲染可操作控件 %q", notWant)
+				t.Fatalf("未注入存储时不应渲染可操作控件或凭证输入框 %q", notWant)
 			}
 		}
 	})
@@ -275,6 +284,12 @@ func TestAlertsPageEmptyStateAndPermissions(t *testing.T) {
 			NotifyOnDead:            true,
 			NotifyOnLeaseExpired:    true,
 			NotifyOnConsecutiveFail: false,
+			NotifyOnDBError:         true,
+			AggEnabled:              true,
+			AggWindowSec:            20,
+			BackoffBaseSec:          60,
+			BackoffMaxSec:           1800,
+			BackoffResetSec:         1800,
 		}}
 		authSvc := &fakeAuthAPI{
 			session: testSession(),
@@ -291,13 +306,31 @@ func TestAlertsPageEmptyStateAndPermissions(t *testing.T) {
 			t.Fatalf("状态码 = %d，期望 200，响应体=%s", rec.Code, rec.Body.String())
 		}
 		body := rec.Body.String()
-		for _, want := range []string{"已启用", "•", "SEC••••••••"} {
+		for _, want := range []string{
+			"已启用",
+			"https://oapi.dingtalk.com/***",
+			"已配置（脱敏）",
+			"DINGTALK_WEBHOOK_URL",
+			"DINGTALK_SECRET",
+			`name="event_db_error"`,
+			`name="agg_enabled"`,
+			`name="agg_window_sec"`,
+			`name="backoff_base_sec"`,
+			`name="backoff_max_sec"`,
+			`name="backoff_reset_sec"`,
+			`value="20"`,
+		} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("告警配置页缺少 %q", want)
 			}
 		}
-		if strings.Contains(body, `class="switch`) || strings.Contains(body, `data-submit-alerts=`) {
-			t.Fatal("仅 alert:read 权限时不应渲染编辑控件")
+		for _, notWant := range []string{
+			`class="switch`, `data-submit-alerts=`, `name="webhook_url"`, `name="secret"`,
+			"secret-token", "SEC-secret-value",
+		} {
+			if strings.Contains(body, notWant) {
+				t.Fatalf("告警配置页不应渲染 %q", notWant)
+			}
 		}
 	})
 
@@ -332,7 +365,7 @@ func TestAlertsSubmitCSRFAuditAndTest(t *testing.T) {
 		t.Parallel()
 		alertSvc := &fakeAlertsPageAPI{}
 		router := newAlertsRouter(true, alertSvc, &fakeAuditQueryAPI{})
-		form := url.Values{"enabled": {"true"}, "webhook_url": {"https://oapi.dingtalk.com/robot/send?access_token=abc"}}
+		form := url.Values{"enabled": {"true"}, "agg_window_sec": {"30"}}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/alerts", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec := httptest.NewRecorder()
@@ -341,26 +374,30 @@ func TestAlertsSubmitCSRFAuditAndTest(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("状态码 = %d，期望 403", rec.Code)
 		}
-		if alertSvc.lastSecret != "" || alertSvc.lastSaved.WebhookURL != "" {
+		if alertSvc.lastSaved.AggWindowSec != 0 || alertSvc.lastSaved.Enabled {
 			t.Fatal("CSRF 校验失败时不应保存告警配置")
 		}
 	})
 
-	t.Run("HX 保存告警配置写入审计并脱敏", func(t *testing.T) {
+	t.Run("HX 保存告警配置写入脱敏审计", func(t *testing.T) {
 		t.Parallel()
 		alertSvc := &fakeAlertsPageAPI{}
 		auditSvc := &fakeAuditQueryAPI{}
 		router := newAlertsRouter(true, alertSvc, auditSvc)
 
 		form := url.Values{
-			"_csrf":          {"csrf-ok"},
-			"dialog_mode":    {"save"},
-			"enabled":        {"true"},
-			"webhook_url":    {"https://oapi.dingtalk.com/robot/send?access_token=abc"},
-			"secret":         {"super-secret-value"},
-			"event_dead":     {"true"},
-			"event_timeout":  {"true"},
-			"event_endpoint": {"false"},
+			"_csrf":             {"csrf-ok"},
+			"dialog_mode":       {"save"},
+			"enabled":           {"true"},
+			"event_dead":        {"true"},
+			"event_timeout":     {"true"},
+			"event_endpoint":    {"false"},
+			"event_db_error":    {"true"},
+			"agg_enabled":       {"true"},
+			"agg_window_sec":    {"20"},
+			"backoff_base_sec":  {"30"},
+			"backoff_max_sec":   {"600"},
+			"backoff_reset_sec": {"900"},
 		}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/alerts", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -374,15 +411,85 @@ func TestAlertsSubmitCSRFAuditAndTest(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), "告警配置已保存") {
 			t.Fatalf("保存响应缺少成功提示: %s", rec.Body.String())
 		}
-		if alertSvc.lastSaved.WebhookURL != "https://oapi.dingtalk.com/robot/send?access_token=abc" ||
-			!alertSvc.lastSaved.Enabled || !alertSvc.lastSaved.NotifyOnDead || !alertSvc.lastSaved.NotifyOnLeaseExpired || alertSvc.lastSaved.NotifyOnConsecutiveFail {
-			t.Fatalf("保存告警配置入参异常: %+v", alertSvc.lastSaved)
-		}
-		if alertSvc.lastSecret != "super-secret-value" {
-			t.Fatalf("加签密钥应透传保存: %q", alertSvc.lastSecret)
+		saved := alertSvc.lastSaved
+		if !saved.Enabled || !saved.NotifyOnDead || !saved.NotifyOnLeaseExpired || saved.NotifyOnConsecutiveFail ||
+			!saved.NotifyOnDBError || !saved.AggEnabled || saved.AggWindowSec != 20 ||
+			saved.BackoffBaseSec != 30 || saved.BackoffMaxSec != 600 || saved.BackoffResetSec != 900 {
+			t.Fatalf("保存告警配置入参异常: %+v", saved)
 		}
 		if auditSvc.recordCalls != 1 {
 			t.Fatalf("审计写入次数 = %d，期望 1", auditSvc.recordCalls)
+		}
+		if len(auditSvc.entries) != 1 {
+			t.Fatalf("审计记录数 = %d，期望 1", len(auditSvc.entries))
+		}
+		entry := auditSvc.entries[0]
+		if entry.Action != "alert.update" || entry.TargetType != "alert" || entry.TargetID != "global_dingtalk" {
+			t.Fatalf("审计内容异常: %+v", entry)
+		}
+		if _, ok := entry.Detail["agg_window_sec"]; !ok {
+			t.Fatalf("审计详情缺少聚合退避字段: %+v", entry.Detail)
+		}
+		for _, forbidden := range []string{"webhook_url", "secret", "password", "token"} {
+			if _, ok := entry.Detail[forbidden]; ok {
+				t.Fatalf("审计详情不应包含敏感字段 %q: %+v", forbidden, entry.Detail)
+			}
+		}
+	})
+
+	t.Run("空值退避参数回退默认值", func(t *testing.T) {
+		t.Parallel()
+		alertSvc := &fakeAlertsPageAPI{}
+		router := newAlertsRouter(true, alertSvc, &fakeAuditQueryAPI{})
+		form := url.Values{
+			"_csrf":             {"csrf-ok"},
+			"dialog_mode":       {"save"},
+			"enabled":           {"true"},
+			"event_dead":        {"true"},
+			"agg_enabled":       {"true"},
+			"agg_window_sec":    {""},
+			"backoff_base_sec":  {""},
+			"backoff_max_sec":   {""},
+			"backoff_reset_sec": {""},
+		}
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/alerts", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("HX-Request", "true")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		defaults := alert.DefaultPolicy()
+		saved := alertSvc.lastSaved
+		if rec.Code != http.StatusOK || saved.AggWindowSec != defaults.AggWindowSec ||
+			saved.BackoffBaseSec != defaults.BackoffBaseSec || saved.BackoffMaxSec != defaults.BackoffMaxSec ||
+			saved.BackoffResetSec != defaults.BackoffResetSec {
+			t.Fatalf("空值应回退默认策略: code=%d saved=%+v", rec.Code, saved)
+		}
+	})
+
+	t.Run("策略参数非法返回友好错误提示且不写审计", func(t *testing.T) {
+		t.Parallel()
+		alertSvc := &fakeAlertsPageAPI{saveErr: fmt.Errorf("%w: agg_window_sec 必须在 0~300 秒之间", alert.ErrInvalidPolicy)}
+		auditSvc := &fakeAuditQueryAPI{}
+		router := newAlertsRouter(true, alertSvc, auditSvc)
+		form := url.Values{
+			"_csrf":          {"csrf-ok"},
+			"dialog_mode":    {"save"},
+			"enabled":        {"true"},
+			"agg_window_sec": {"999"},
+		}
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/alerts", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("HX-Request", "true")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		body := rec.Body.String()
+		if !strings.Contains(body, "告警策略参数不合法") || !strings.Contains(body, "alert-error") {
+			t.Fatalf("策略非法时应渲染友好错误提示: code=%d body=%s", rec.Code, body)
+		}
+		if auditSvc.recordCalls != 0 {
+			t.Fatal("策略非法时不应写入审计日志")
 		}
 	})
 

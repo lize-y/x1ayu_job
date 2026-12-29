@@ -22,12 +22,19 @@ type RunnerDispatcher interface {
 	Dispatch(ctx context.Context, run ClaimedRun) error
 }
 
+// SystemErrorReporter 抽象基础设施/数据库异常直报接口，由调用方注入告警聚合器实现。
+type SystemErrorReporter interface {
+	ReportDBError(ctx context.Context, component string, err error)
+}
+
 // RunnerConfig 表示调度器后台循环 Runner 的构造配置。
 type RunnerConfig struct {
 	// Store 为必填的定时规划与抢占存储实现。
 	Store RunnerStore
 	// Dispatcher 为必填的单条任务下发器。
 	Dispatcher RunnerDispatcher
+	// ErrorReporter 为可选数据库异常直报器，用于绕过数据库/River 直接发送 DB_ERROR 告警。
+	ErrorReporter SystemErrorReporter
 	// PlanInterval 为规划循环间隔，默认 1 秒。
 	PlanInterval time.Duration
 	// PollInterval 为抢占下发循环间隔，默认 500 毫秒。
@@ -54,6 +61,7 @@ type RunnerConfig struct {
 type Runner struct {
 	store            RunnerStore
 	dispatcher       RunnerDispatcher
+	errorReporter    SystemErrorReporter
 	planInterval     time.Duration
 	pollInterval     time.Duration
 	reclaimInterval  time.Duration
@@ -117,6 +125,7 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	return &Runner{
 		store:            cfg.Store,
 		dispatcher:       cfg.Dispatcher,
+		errorReporter:    cfg.ErrorReporter,
 		planInterval:     planInterval,
 		pollInterval:     pollInterval,
 		reclaimInterval:  reclaimInterval,
@@ -181,6 +190,7 @@ func (r *Runner) planOnce(ctx context.Context) {
 			slog.String("trace_id", observability.TraceIDFromContext(ctx)),
 			slog.String("error", err.Error()),
 		)
+		r.reportDBError(ctx, "scheduler.plan", err)
 		return
 	}
 	if created > 0 {
@@ -215,6 +225,7 @@ func (r *Runner) reclaimOnce(ctx context.Context) {
 			slog.String("trace_id", observability.TraceIDFromContext(ctx)),
 			slog.String("error", err.Error()),
 		)
+		r.reportDBError(ctx, "scheduler.reclaim", err)
 		return
 	}
 	if reclaimed > 0 {
@@ -266,6 +277,7 @@ func (r *Runner) claimAndDispatch(ctx context.Context, sem chan struct{}, tasks 
 			slog.String("trace_id", observability.TraceIDFromContext(ctx)),
 			slog.String("error", err.Error()),
 		)
+		r.reportDBError(ctx, "scheduler.claim", err)
 		return
 	}
 
@@ -303,4 +315,11 @@ func (r *Runner) claimAndDispatch(ctx context.Context, sem chan struct{}, tasks 
 			}
 		}()
 	}
+}
+
+func (r *Runner) reportDBError(ctx context.Context, component string, err error) {
+	if r == nil || r.errorReporter == nil || err == nil {
+		return
+	}
+	r.errorReporter.ReportDBError(ctx, component, err)
 }

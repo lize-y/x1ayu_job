@@ -91,14 +91,18 @@ type AuditQueryAPI interface {
 // AlertConfig 表示告警配置页面的脱敏视图，不包含 Webhook 与加签密钥明文。
 type AlertConfig struct {
 	Enabled           bool   `json:"enabled"`
-	WebhookURL        string `json:"webhook_url,omitempty"`
 	WebhookConfigured bool   `json:"webhook_configured"`
 	WebhookMasked     string `json:"webhook_masked,omitempty"`
 	SecretConfigured  bool   `json:"secret_configured"`
-	SecretMasked      string `json:"secret_masked,omitempty"`
 	EventDead         bool   `json:"event_dead"`
 	EventTimeout      bool   `json:"event_timeout"`
 	EventEndpoint     bool   `json:"event_endpoint"`
+	EventDBError      bool   `json:"event_db_error"`
+	AggEnabled        bool   `json:"agg_enabled"`
+	AggWindowSec      int    `json:"agg_window_sec"`
+	BackoffBaseSec    int    `json:"backoff_base_sec"`
+	BackoffMaxSec     int    `json:"backoff_max_sec"`
+	BackoffResetSec   int    `json:"backoff_reset_sec"`
 }
 
 // BasePage 为所有管理台页面共享的视图数据。

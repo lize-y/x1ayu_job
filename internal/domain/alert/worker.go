@@ -41,6 +41,8 @@ type WorkerConfig struct {
 	Endpoints EndpointResolver
 	// Pool 为可选连接池，提供时用于直接查询 project_endpoints 告警字段。
 	Pool *pgxpool.Pool
+	// Aggregator 为可选内存告警聚合与退避引擎；为空时保持单条直发。
+	Aggregator *Aggregator
 	// NotifierFactory 为可选钉钉发送器工厂，仅用于测试注入。
 	NotifierFactory NotifierFactory
 	// Logger 为结构化日志器，为 nil 时使用 slog.Default()。
@@ -57,6 +59,7 @@ type Worker struct {
 
 	settings        SettingsProvider
 	endpoints       EndpointResolver
+	aggregator      *Aggregator
 	notifierFactory NotifierFactory
 	logger          *slog.Logger
 	appEnv          string
@@ -94,6 +97,7 @@ func NewAlertWorker(cfg WorkerConfig) (*Worker, error) {
 	return &Worker{
 		settings:        cfg.Settings,
 		endpoints:       resolver,
+		aggregator:      cfg.Aggregator,
 		notifierFactory: factory,
 		logger:          logger,
 		appEnv:          appEnv,
@@ -208,21 +212,36 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[JobArgs]) error {
 		return nil
 	}
 
+	occurredAt := args.OccurredAt
+	if occurredAt.IsZero() {
+		occurredAt = time.Now().UTC()
+	}
+	if w.aggregator != nil {
+		if submitErr := w.aggregator.Submit(ctx, Target{
+			WebhookURL: webhookURL,
+			Secret:     secret,
+		}, Event{
+			TraceID:      args.TraceID,
+			EventType:    args.EventType,
+			ProjectID:    args.ProjectID,
+			JobKey:       args.JobKey,
+			RunID:        args.RunID,
+			Attempt:      args.Attempt,
+			ErrorMessage: args.ErrorMessage,
+			OccurredAt:   occurredAt,
+		}); submitErr != nil {
+			log.WarnContext(ctx, "提交钉钉告警到聚合器失败", slog.String("error", submitErr.Error()))
+			return submitErr
+		}
+		return nil
+	}
+
 	notifier, err := w.notifierFactory(webhookURL, secret, w.timeout)
 	if err != nil {
 		return errors.New("alert: 初始化钉钉告警发送器失败")
 	}
 
-	title := "任务进入死信（DEAD）"
-	level := "error"
-	if args.EventType == EventTypeLeaseExpired {
-		title = "任务租约超时（LEASE_EXPIRED）"
-		level = "warn"
-	}
-	occurredAt := args.OccurredAt
-	if occurredAt.IsZero() {
-		occurredAt = time.Now().UTC()
-	}
+	title, level := alertTitleAndLevel(args.EventType)
 	alert := notify.Alert{
 		Title:      title,
 		Level:      level,
