@@ -73,6 +73,10 @@ type Config struct {
 	DingTalkSecret string
 	// DingTalkTimeout 为单次钉钉告警请求超时时间。
 	DingTalkTimeout time.Duration
+	// TrustedProxies 为允许信任 X-Forwarded-For / X-Real-IP 的反向代理 IP/CIDR 列表。
+	TrustedProxies []string
+	// IPAllowlistBypass 为应急总闸，设为 true 时强制跳过全部 IP 白名单拦截。
+	IPAllowlistBypass bool
 }
 
 // FromEnv 从环境变量读取配置并返回校验后的结果。
@@ -244,6 +248,22 @@ func FromEnv() (Config, error) {
 
 	cfg.DingTalkWebhookURL = strings.TrimSpace(os.Getenv("DINGTALK_WEBHOOK_URL"))
 	cfg.DingTalkSecret = strings.TrimSpace(os.Getenv("DINGTALK_SECRET"))
+
+	if raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")); raw != "" {
+		for item := range strings.SplitSeq(raw, ",") {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				cfg.TrustedProxies = append(cfg.TrustedProxies, trimmed)
+			}
+		}
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("IP_ALLOWLIST_BYPASS")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: 解析 IP_ALLOWLIST_BYPASS 失败: %w", err)
+		}
+		cfg.IPAllowlistBypass = v
+	}
 
 	return cfg, nil
 }

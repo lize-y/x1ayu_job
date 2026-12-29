@@ -16,8 +16,21 @@ import (
 	"github.com/lize-y/x1ayu_job/internal/domain/auth"
 	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 	"github.com/lize-y/x1ayu_job/internal/platform/i18n"
+	"github.com/lize-y/x1ayu_job/internal/platform/ipallow"
 	"github.com/lize-y/x1ayu_job/web"
 )
+
+// SecurityPage 为安全配置（IP 白名单）页面视图数据。
+type SecurityPage struct {
+	BasePage
+	StoreAvailable   bool
+	Editable         bool
+	View             ipallow.View
+	AdminCIDRsText   string
+	MetricsCIDRsText string
+	Message          string
+	Error            string
+}
 
 // Renderer 负责加载并渲染管理台完整页面与 htmx 局部片段模板。
 type Renderer struct {
@@ -71,6 +84,7 @@ func NewRenderer() (*Renderer, error) {
 		"run_detail": "run_detail.html",
 		"audit":      "audit.html",
 		"alerts":     "alerts.html",
+		"security":   "security.html",
 	}
 
 	pages := make(map[string]*template.Template, len(files))

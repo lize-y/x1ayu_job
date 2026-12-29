@@ -22,6 +22,7 @@ func TestPermConstantsMatchMigrations(t *testing.T) {
 		JobRead, JobWrite, JobTrigger,
 		RunRead, RunReplay,
 		AlertRead, AlertWrite,
+		SecurityRead, SecurityWrite,
 	}
 
 	// 确认无重复取值且与迁移脚本中的预置 perm_code 集合一致。

@@ -69,3 +69,11 @@ const (
 	// AlertWrite 全局告警配置编辑与测试发送权限码。
 	AlertWrite = "alert:write"
 )
+
+// 安全配置（IP 白名单）相关权限码。
+const (
+	// SecurityRead 安全配置与 IP 白名单查看权限码。
+	SecurityRead = "security:read"
+	// SecurityWrite 安全配置与 IP 白名单编辑权限码。
+	SecurityWrite = "security:write"
+)

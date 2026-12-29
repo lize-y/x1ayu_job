@@ -1,0 +1,141 @@
+{{define "content"}}
+<div class="page-header">
+  <div class="page-header-title">
+    <h1 class="page-title">{{t .Locale "security.title"}}</h1>
+  </div>
+  <div class="page-actions">
+    {{if .Editable}}
+    <button type="button" class="btn" data-submit-security="save">{{t .Locale "security.save"}}</button>
+    {{end}}
+  </div>
+</div>
+
+{{if .Error}}<div class="alert alert-error" role="alert">{{.Error}}</div>{{end}}
+{{if .Message}}<div class="alert alert-success" role="status">{{.Message}}</div>{{end}}
+
+<form id="security-form" method="post" action="/security" hx-post="/security" hx-target="#security-feedback" hx-swap="innerHTML">
+  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+
+  <section class="card">
+    <div class="card-header">
+      <span class="card-title">{{t .Locale "security.current_access_title"}}</span>
+      {{if not .StoreAvailable}}<span class="pill pill-neutral"><span class="pill-dot"></span>{{t .Locale "security.store_unavailable"}}</span>{{end}}
+    </div>
+    <div class="card-body">
+      <div class="form-grid">
+        <div class="field">
+          <span class="field-label">{{t .Locale "security.current_client_ip"}}</span>
+          <span class="event-name">{{if .View.CurrentClientIP}}{{.View.CurrentClientIP}}{{else}}{{t .Locale "security.current_ip_unknown"}}{{end}}</span>
+          <span class="field-hint">{{t .Locale "security.current_client_ip_hint"}}</span>
+        </div>
+        <div class="field">
+          <span class="field-label">{{t .Locale "security.builtin_local"}}</span>
+          <div class="checkbox-grid">
+            {{range .View.BuiltinLocalCIDRs}}<span class="chip">{{.}}</span>{{else}}<span class="muted-sm">{{t .Locale "security.not_configured"}}</span>{{end}}
+          </div>
+          <span class="field-hint">{{t .Locale "security.builtin_local_hint"}}</span>
+        </div>
+        <div class="field">
+          <span class="field-label">{{t .Locale "security.trusted_proxies"}}</span>
+          <div class="checkbox-grid">
+            {{range .View.TrustedProxies}}<span class="chip">{{.}}</span>{{else}}<span class="muted-sm">{{t .Locale "security.trusted_proxies_empty"}}</span>{{end}}
+          </div>
+          <span class="field-hint">{{t .Locale "security.trusted_proxies_hint"}}</span>
+        </div>
+        <div class="field">
+          <span class="field-label">{{t .Locale "security.bypass"}}</span>
+          {{if .View.BypassEnabled}}
+          <span><span class="pill pill-danger"><span class="pill-dot"></span>{{t .Locale "security.bypass_on_short"}}</span></span>
+          <span class="field-hint">{{t .Locale "security.bypass_hint"}}</span>
+          {{else}}
+          <span><span class="pill pill-neutral"><span class="pill-dot"></span>{{t .Locale "security.bypass_off"}}</span></span>
+          <span class="field-hint">{{t .Locale "security.bypass_hint"}}</span>
+          {{end}}
+        </div>
+      </div>
+      {{if .View.BypassEnabled}}
+      <div class="alert alert-error" role="alert" style="margin-top:12px;">{{t .Locale "security.bypass_warning"}}</div>
+      {{end}}
+      {{if not .StoreAvailable}}
+      <p class="muted-sm" style="margin-top:10px;">{{t .Locale "security.empty"}}</p>
+      {{end}}
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header card-header-switch">
+      <div class="card-title-group">
+        <span class="card-title">{{t .Locale "security.admin_title"}}</span>
+        {{if .View.AdminEnabled}}
+        <span class="pill pill-success"><span class="pill-dot"></span>{{t .Locale "security.enabled"}}</span>
+        {{else}}
+        <span class="pill pill-neutral"><span class="pill-dot"></span>{{t .Locale "security.disabled"}}</span>
+        {{end}}
+      </div>
+      {{if .Editable}}
+      <button type="button" class="switch{{if .View.AdminEnabled}} is-on{{end}}" data-security-toggle="admin_enabled" aria-label="{{t .Locale "security.admin_title"}}" aria-pressed="{{if .View.AdminEnabled}}true{{else}}false{{end}}" title="{{if .View.AdminEnabled}}{{t .Locale "endpoints.disable"}}{{else}}{{t .Locale "endpoints.enable"}}{{end}}"></button>
+      {{end}}
+    </div>
+    <div class="card-body">
+      <input type="hidden" name="admin_enabled" value="{{if .View.AdminEnabled}}true{{else}}false{{end}}">
+      <p class="field-hint" style="margin-bottom:10px;">{{t .Locale "security.admin_desc"}}</p>
+      <label class="field">
+        <span class="field-label">{{t .Locale "security.admin_cidrs"}}</span>
+        <textarea class="textarea" name="admin_cidrs" rows="6" placeholder="{{t .Locale "security.admin_cidrs_placeholder"}}"{{if not .Editable}} disabled{{end}}>{{.AdminCIDRsText}}</textarea>
+        <span class="field-hint">{{t .Locale "security.admin_hint"}}</span>
+      </label>
+      <div class="alert alert-info" role="note" style="margin-top:10px;">{{t .Locale "security.self_lockout_hint"}}</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header card-header-switch">
+      <div class="card-title-group">
+        <span class="card-title">{{t .Locale "security.metrics_title"}}</span>
+        {{if .View.MetricsEnabled}}
+        <span class="pill pill-success"><span class="pill-dot"></span>{{t .Locale "security.enabled"}}</span>
+        {{else}}
+        <span class="pill pill-neutral"><span class="pill-dot"></span>{{t .Locale "security.disabled"}}</span>
+        {{end}}
+      </div>
+      {{if .Editable}}
+      <button type="button" class="switch{{if .View.MetricsEnabled}} is-on{{end}}" data-security-toggle="metrics_enabled" aria-label="{{t .Locale "security.metrics_title"}}" aria-pressed="{{if .View.MetricsEnabled}}true{{else}}false{{end}}" title="{{if .View.MetricsEnabled}}{{t .Locale "endpoints.disable"}}{{else}}{{t .Locale "endpoints.enable"}}{{end}}"></button>
+      {{end}}
+    </div>
+    <div class="card-body">
+      <input type="hidden" name="metrics_enabled" value="{{if .View.MetricsEnabled}}true{{else}}false{{end}}">
+      <p class="field-hint" style="margin-bottom:10px;">{{t .Locale "security.metrics_desc"}}</p>
+      <label class="field">
+        <span class="field-label">{{t .Locale "security.metrics_cidrs"}}</span>
+        <textarea class="textarea" name="metrics_cidrs" rows="6" placeholder="{{t .Locale "security.metrics_cidrs_placeholder"}}"{{if not .Editable}} disabled{{end}}>{{.MetricsCIDRsText}}</textarea>
+        <span class="field-hint">{{t .Locale "security.metrics_hint"}}</span>
+      </label>
+    </div>
+  </section>
+</form>
+<div id="security-feedback" aria-live="polite"></div>
+<script>
+  (function () {
+    var form = document.getElementById('security-form');
+    if (!form) { return; }
+    form.querySelectorAll('[data-security-toggle]').forEach(function (toggleBtn) {
+      toggleBtn.addEventListener('click', function () {
+        var name = toggleBtn.getAttribute('data-security-toggle');
+        var input = form.querySelector('input[name="' + name + '"]');
+        if (!input) { return; }
+        var next = input.value !== 'true';
+        input.value = next ? 'true' : 'false';
+        toggleBtn.classList.toggle('is-on', next);
+        toggleBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
+      });
+    });
+    document.querySelectorAll('[data-submit-security]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (typeof form.requestSubmit === 'function') {
+          form.requestSubmit();
+        }
+      });
+    });
+  })();
+</script>
+{{end}}

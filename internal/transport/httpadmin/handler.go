@@ -171,6 +171,7 @@ type Handler struct {
 	audit      AuditAPI
 	auditQuery AuditQueryAPI
 	alerts     AlertAPI
+	ipAllow    IPAllowlistAPI
 	renderer   *Renderer
 }
 
@@ -204,6 +205,14 @@ func (h *Handler) WithAuditQuery(querySvc AuditQueryAPI) *Handler {
 func (h *Handler) WithAlerts(alertSvc AlertAPI) *Handler {
 	h.alerts = alertSvc
 	return h
+}
+
+// SetIPAllowlist 注入管理台与 /metrics 的 IP 白名单存储实现。
+func (h *Handler) SetIPAllowlist(api IPAllowlistAPI) {
+	if h == nil {
+		return
+	}
+	h.ipAllow = api
 }
 
 // Routes 注册管理台全部 HTTP/htmx 路由，并按需挂载会话、RBAC 与 CSRF 中间件。
@@ -287,11 +296,16 @@ func (h *Handler) Routes() http.Handler {
 	mux.Handle("POST /api/v1/alerts", writeGuard(perm.AlertWrite, h.handleUpdateAlerts))
 	mux.Handle("POST /api/v1/alerts/test", writeGuard(perm.AlertWrite, h.handleTestAlert))
 
-	// 审计与告警：审计列表走 action 精确匹配 + 关键词模糊查询；告警页面兼容 alert:* 与 system:manage 权限。
+	mux.Handle("GET /api/v1/security/ip-allowlist", readGuard(perm.SecurityRead, h.handleGetIPAllowlist))
+	mux.Handle("POST /api/v1/security/ip-allowlist", writeGuard(perm.SecurityWrite, h.handleUpdateIPAllowlist))
+
+	// 审计与告警：审计列表走 action 精确匹配 + 关键词模糊查询；告警与安全配置页面兼容对应权限与 system:manage。
 	mux.Handle("GET /audit", readGuard(perm.AuditRead, h.handleListAudit))
 	mux.Handle("GET /api/v1/audit", readGuard(perm.AuditRead, h.handleListAudit))
 	mux.Handle("GET /alerts", readAnyGuard([]string{perm.AlertRead, perm.SystemManage}, h.handleAlertsPage))
 	mux.Handle("POST /alerts", writeAnyGuard([]string{perm.AlertWrite, perm.SystemManage}, h.handleAlertsSubmit))
+	mux.Handle("GET /security", readAnyGuard([]string{perm.SecurityRead, perm.SystemManage}, h.handleSecurityPage))
+	mux.Handle("POST /security", writeAnyGuard([]string{perm.SecurityWrite, perm.SystemManage}, h.handleSecuritySubmit))
 
 	return i18n.Middleware(mux)
 }
@@ -551,6 +565,8 @@ func pageNavMeta(path string) (section, activeNav string) {
 		return "系统管理", "menus"
 	case strings.HasPrefix(path, "/alerts"):
 		return "系统管理", "alerts"
+	case strings.HasPrefix(path, "/security"):
+		return "系统管理", "security"
 	case strings.HasPrefix(path, "/audit"):
 		return "系统管理", "audit"
 	default:

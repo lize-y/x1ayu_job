@@ -21,6 +21,7 @@ import (
 	"github.com/lize-y/x1ayu_job/internal/domain/scheduler"
 	"github.com/lize-y/x1ayu_job/internal/platform/config"
 	"github.com/lize-y/x1ayu_job/internal/platform/db"
+	"github.com/lize-y/x1ayu_job/internal/platform/ipallow"
 	"github.com/lize-y/x1ayu_job/internal/platform/metrics"
 	"github.com/lize-y/x1ayu_job/internal/platform/observability"
 	"github.com/lize-y/x1ayu_job/internal/platform/queue"
@@ -189,20 +190,31 @@ func run() error {
 		roleSvc := auth.NewRoleService(authStore, auditLogger)
 		menuSvc := auth.NewMenuService(authStore, auditLogger)
 
+		ipAllowStore, ipAllowErr := ipallow.NewStore(ipallow.StoreConfig{
+			Pool:           pool,
+			TrustedProxies: cfg.TrustedProxies,
+			Bypass:         cfg.IPAllowlistBypass,
+			Logger:         logger,
+		})
+		if ipAllowErr != nil {
+			return fmt.Errorf("admin-api: 初始化 IP 白名单失败: %w", ipAllowErr)
+		}
+
 		renderer, renderErr := httpadmin.NewRenderer()
 		if renderErr != nil {
 			return renderErr
 		}
 		handler := httpadmin.NewHandler(authSvc, userSvc, roleSvc, menuSvc, schedulerStore, schedulerStore, schedulerStore, auditLogger, renderer)
 		handler.SetAlerts(alertStore)
+		handler.SetIPAllowlist(ipAllowStore)
 
-		// 管理台与外部网关回调共享同一端口：回调独立路由且不经过 Session/CSRF 中间件。
+		// 管理台与外部网关回调共享同一端口：回调独立路由且不经过 Session/CSRF 及管理台 IP 白名单。
 		rootMux := http.NewServeMux()
-		rootMux.Handle("/", handler.Routes())
+		rootMux.Handle("/", ipAllowStore.Middleware(ipallow.ScopeAdmin, handler.Routes()))
 		rootMux.Handle("/api/v1/callbacks/runs/", httpcallback.NewHandler(schedulerStore).Routes())
-		// /metrics 由 METRICS_ENABLED 控制，直接挂在根 ServeMux，不经过管理台 Session/CSRF。
+		// /metrics 由 METRICS_ENABLED 控制，直接挂在根 ServeMux 并受 /metrics 独立 IP 白名单保护。
 		if cfg.MetricsEnabled {
-			rootMux.Handle("GET /metrics", metricsRecorder.Handler())
+			rootMux.Handle("GET /metrics", ipAllowStore.Middleware(ipallow.ScopeMetrics, metricsRecorder.Handler()))
 		}
 
 		httpSrv = &http.Server{
